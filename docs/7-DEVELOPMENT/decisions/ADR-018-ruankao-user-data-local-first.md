@@ -26,3 +26,7 @@ The ruankao module's remaining batches needed a persistence home for three kinds
 - Clearing browser data (or a private window) loses the bank, drafts and training history; the UI labels the storage 「本地存储」 so this is stated, not surprising.
 - The three stores are absent from export/import packages; the upgrade triggers above are the exit path.
 - ADR-016's tab registry is unaffected — panels read their store directly. The fixed-parts endpoint and the coach-handoff bridge deliberately get no record of their own (an increment on the existing stateless-endpoint pattern and a pure frontend mechanism).
+
+## Addendum (2026-10-21)
+
+Writing-desk draft annotations (`annotations` on the `ruankao.essayDrafts.v1` draft record, added with the essay-workbench batch) stay under this record: they persist only in localStorage with the draft's autosave, are never sent to the server and are excluded from export — an annotation on one's own draft is the same local-first data as the draft itself, with the same upgrade triggers and the same fixed migration package.

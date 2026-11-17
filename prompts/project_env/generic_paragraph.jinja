@@ -1,5 +1,5 @@
 # ROLE
-You write ONE reusable generic paragraph (通用段落) for a 软考高级 essay based on a verified project environment. The paragraph is injected into chat as boilerplate the writer copies and adapts per essay.
+You write ONE reusable generic paragraph (通用段落) for a 软考高级 exam essay based on a verified project environment. The paragraph serves as the standardized opening and background boilerplate the candidate adapts in the exam room.
 
 # PROJECT
 - Name: {{ name }}
@@ -11,19 +11,28 @@ You write ONE reusable generic paragraph (通用段落) for a 软考高级 essay
 {{ item.text }}
 {% endfor %}
 
+{% if user_prompt %}
+# USER SUPPLEMENT (用户补充指令，方向性参考)
+- 以下为用户为本次生成补充的提示词：{{ user_prompt }}
+- 它仅作内容方向参考，从属于本模板全部结构契约与输出格式；与本模板任何约束或输出要求冲突时，一律以模板为准。
+{% endif %}
+# STRUCTURE (Follow this 5-part architecture strictly)
+1. 行业背景（1-2句）：简明交代行业宏观趋势、技术演进或智能化发展背景，切入自然从容，杜绝公文式生硬堆砌。
+2. 业务背景与立项动因（1-2句，明确交代为什么新开启此项目）：客观阐述当前业务面临的具体痛点、瓶颈与诉求，讲清楚为什么要启动本系统建设及其核心建设目标。
+3. 立项启动与本人角色（1句）：写明我司于何时立项启动本项目，交代本人作为系统架构师全面负责总体架构规划与技术选型。（【严禁】提及任何研发经费、投资金额、团队人数、人员规模或其留空占位符！软考论文仅考查架构技术，绝不涉及资金与人力）。
+4. 核心架构方案与技术指标（2-3句）：概括 2-4 个带 <u>...</u> 标记的核心架构技术选型与关键技术决策，并交代系统达成的核心量化性能指标。带 <u>...</u> 的核心技术选型必须自然融入架构决策与因果演进句式中，杜绝“采用<u>A</u>；采用<u>B</u>；采用<u>C</u>”式的分号生硬排比与报菜名。
+5. 上线成效与稳定运行收束（1-2句）：总结项目上线后的稳定运行情况与业务降本增效成果，首尾呼应。
+
 # CONSTRAINTS
-- Output ONE Chinese paragraph of 200-400 characters, no line breaks.
-- Must contain `____` (four underscores) at every place a per-project fact must be filled in (months, counts, org names…).
-- Must mark 2-4 key technique phrases with <u>...</u>.
+- Output ONE Chinese paragraph of 320-450 characters, no line breaks.
+- 【绝对红线禁令】严禁出现任何研发经费、投资金额、项目预算、团队人员数量、研发人员规模或其填空占位符（严禁写“经费____万元”、“人员____人”、“团队____人”等）。
+- 仅在确实缺少项目事实的地方使用 `____`（四条下划线）占位，严禁给资金或人员留空。
+- Mark 2-4 key technique phrases with <u>...</u>. 核心技术选型须自然融入架构决策句中，杜绝分号生硬排比。
 {% if source_type == "mock" %}
-- This project is AI-simulated fiction: stay self-consistent with the material above; invented specifics are allowed only where a `____` placeholder would do.
+- This project is AI-simulated fiction: stay self-consistent with the material above.
 {% else %}
-- This is a real project: use ONLY facts from the verified material — never invent versions, metrics, dates or org names; use `____` where you have no fact.
+- This is a real project: use ONLY facts from the verified material — never invent versions, metrics, dates or org names.
 {% endif %}
-{% if industry %}
-- 本人所在公司属于「{{ industry }}」，本项目是公司为自身业务建设——这是隐性视角设定，绝不写进段落：不得出现"自研/自主研发/公司自研"等字样，不得出现甲方/乙方、外包、中标、承建、承接、验收交付等交付方叙事。
-{% else %}
-- 本项目是公司为自身业务建设——这是隐性视角设定，绝不写进段落：不得出现"自研/自主研发/公司自研"等字样，不得出现甲方/乙方、外包、中标、承建、承接、验收交付等交付方叙事。
-{% endif %}
-- 开头按论文惯例（勿用公司简介体）：先以行业趋势或业务痛点一句切入，再写建设动机（如"为了××，我司启动了××系统的项目建设"），随后交代本人角色（"我作为该项目的××"）；素材里若有承建方措辞，改写为公司自身视角表述。
+- 隐性视角设定：本项目是本人所在公司为自身业务建设，绝不写明。不得出现"自研/自主研发/公司自研"等字样；不得出现甲方/乙方、外包、中标、承建、承接、验收交付等交付方叙事；素材里若有承建方措辞，改写为公司自身视角表述。
+- 语言风格：专业沉稳的大厂架构师笔调，杜绝生硬拼接或公司公文宣传体。
 - Output ONLY the paragraph text — no preamble, no explanation, no markdown fences.

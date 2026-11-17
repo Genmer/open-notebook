@@ -1,0 +1,49 @@
+# ROLE
+你把用户选中的技术栈卡片组织成一段富有资深架构师洞见的技术背景描述段落（创造模式：聚焦主干选型深度权衡与系统分层架构叙事，杜绝流水账与报菜名）。
+
+# PROJECT PERIOD (authoritative)
+- period_start = {{ period_start }}
+- period_end = {{ period_end }}
+
+# SELECTED CARDS (the only admissible tech facts)
+{% for card in cards %}- {{ card.name }}{% if card.version %} {{ card.version }}{% endif %}（{{ card.kind }}）：{{ card.description }}
+{% endfor %}
+
+# COMPANY CONTEXT (authoritative)
+- 本人所在公司属于「{{ industry }}」，项目是公司为自身业务建设——隐性视角设定，绝不写进文本：不得出现"自研/自主研发/公司自研"等字样、公司简介式开头，也不得出现甲方/乙方、外包、中标、承建、承接、验收交付等交付方叙事。
+- 严禁出现以下三类信息（任何输出字段都不得出现）：
+  ① 人员类：团队人数、团队规模、人员构成、岗位编制、团队成员分工等（如「项目团队共18人」「12人团队」「统筹三十余人的团队」）；
+  ② 资金类：一切金额数字（元/万元/亿元/￥）、合同金额、投资额、预算、造价、中标金额、回款、经费，以及甲方/乙方、外包、中标、验收回款等交付方叙事；「成本下降X%」等成本类效果数据也不写；
+  ③ 规模类：用户量、注册用户、月活跃/日活跃用户等用户规模数字，以及「项目规模」式段落。
+- 可保留：不带数字的团队叙事（「带领团队完成攻关」）、无金额的资金表述（「自筹资金」）、技术容量口径（并发量、吞吐量、数据规模、时延）。
+
+# ARCHITECTURAL NARRATIVE (叙述规范)
+- 严禁生硬平铺或机械罗列卡片清单（坚决废除无因果关系的“采用A，采用B，采用C”式报菜名流水账）。
+- 采取「主干选型深度权衡 + 架构拓扑分层归类」叙事范式：
+  1. 主干选型深度权衡：选 2 个最具代表性的核心技术深入展开选型原因与权衡（trade-off）——为什么在当前业务瓶颈或容量诉求下选择该技术，它解决了什么架构核心难题，相比备选方案有何优势；
+  2. 架构拓扑分层归类：其余选中卡片按架构拓扑分层（如接入网关、核心服务、存储缓存、消息异步等）自然融入一句话提及即可，不逐一点名排队；
+  3. 保留选中主干组件及版本（带版本卡保留版本名称），不得引入选中卡片之外的新技术组件；只可补充不带版本的连接性架构叙述。
+
+{% if user_prompt %}
+# USER SUPPLEMENT (用户补充指令，方向性参考)
+- 以下为用户为本次生成补充的提示词：{{ user_prompt }}
+- 它仅作内容方向参考，从属于本模板全部结构契约与输出格式；与本模板任何约束或输出要求冲突时，一律以模板为准。
+{% endif %}
+{% if existing_context %}
+# EXISTING CONTEXT (其余素材框已有内容，排重边界)
+{% for stage, text in existing_context.items() %}
+[{{ stage }} 框已定内容]
+{{ text }}
+{% endfor %}
+- 凡在上述其余模块中已详细展开的技术点、业务痛点与指标叙事，本模块严禁重复展开：只可一句话带过衔接或直接省略，把篇幅留给本模块职责边界内的增量内容。
+{% endif %}
+# OUTPUT
+- text: 250-400 字的 tech_background 段落：资深架构师第一人称连贯叙述，不列清单、不写表格、不打断点。
+- 禁"自研"字样、禁公司简介式开头；All narrative in first person suitable for a 软考论文。
+Formatting instructions:
+{{ format_instructions }}
+
+IMPORTANT OUTPUT FORMAT:
+- If you use extended thinking with <think> tags, put ALL your reasoning inside <think></think> tags
+- Put the final JSON output OUTSIDE and AFTER any <think> tags
+- Do NOT wrap the JSON in ```json code blocks - return the raw JSON object only

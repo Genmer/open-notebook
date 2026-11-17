@@ -27,7 +27,8 @@ import {
   Unlink,
   Pencil,
   FolderInput,
-  FolderPlus
+  FolderPlus,
+  NotebookPen
 } from 'lucide-react'
 import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { SourceContextMenuContent } from '@/components/sources/SourceContextMenu'
@@ -402,6 +403,22 @@ function SourceCardImpl({
               </button>
             )}
 
+            {/* 论文工作台入口：规则引擎识别出的软考论文 */}
+            {source.is_essay && (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-medium bg-gold-tint text-gold hover:bg-gold-tint/80 transition-colors cursor-pointer flex-shrink-0"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  router.push(`/ruankao?tab=essay&read=${encodeURIComponent(source.id)}`)
+                }}
+                data-testid={`source-open-essay-${source.id}`}
+              >
+                <NotebookPen className="h-3 w-3" />
+                {t('sources.openEssayWorkbench')}
+              </button>
+            )}
+
             {/* Context toggle - only show if handler provided */}
             {onContextModeChange && contextMode && (
               <ContextToggle
@@ -612,6 +629,7 @@ function areEqual(prev: SourceCardProps, next: SourceCardProps): boolean {
     p.embedded === n.embedded &&
     p.embedding_status === n.embedding_status &&
     p.insights_count === n.insights_count &&
+    p.is_essay === n.is_essay &&
     p.asset?.url === n.asset?.url &&
     p.asset?.file_path === n.asset?.file_path &&
     topicsEqual(p.topics, n.topics) &&

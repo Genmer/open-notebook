@@ -1,0 +1,2 @@
+REMOVE FIELD generic_background ON TABLE project_env;
+REMOVE FIELD generic_closing ON TABLE project_env;

@@ -172,3 +172,33 @@ describe('SourceCard context menu wiring', () => {
     expect(screen.getByText('sources.grouping.ungroupAction')).toBeInTheDocument()
   })
 })
+
+describe('SourceCard essay workbench entry (T11)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('is_essay=true 渲染入口；点击跳论文工作台且不触发卡片 onClick', () => {
+    const onClick = vi.fn()
+    render(<SourceCard source={{ ...baseSource, is_essay: true }} onClick={onClick} />)
+
+    const btn = screen.getByTestId('source-open-essay-source:1')
+    expect(btn).toBeInTheDocument()
+    expect(btn).toHaveTextContent('sources.openEssayWorkbench')
+
+    fireEvent.click(btn)
+    expect(pushMock).toHaveBeenCalledTimes(1)
+    expect(pushMock).toHaveBeenCalledWith(
+      `/ruankao?tab=essay&read=${encodeURIComponent('source:1')}`,
+    )
+    expect(onClick).not.toHaveBeenCalled()
+  })
+
+  it.each([false, undefined])('is_essay=%s 不渲染入口', (is_essay) => {
+    render(<SourceCard source={{ ...baseSource, is_essay }} onClick={vi.fn()} />)
+    expect(
+      screen.queryByTestId('source-open-essay-source:1'),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('sources.openEssayWorkbench')).not.toBeInTheDocument()
+  })
+})

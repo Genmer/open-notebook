@@ -24,6 +24,8 @@ export const sourcesApi = {
     view_id?: string
     group_id?: string
     ungrouped?: boolean
+    // 只看未挂任何笔记本的来源（游离来源）；与 notebook_id 互斥
+    unattached?: boolean
     source_type?: 'file' | 'link' | 'text'
     file_ext?: string
   }) => {
@@ -62,6 +64,9 @@ export const sourcesApi = {
     }
     if (data.content) {
       formData.append('content', data.content)
+    }
+    if (data.text_format) {
+      formData.append('text_format', data.text_format)
     }
     if (data.transformations !== undefined) {
       formData.append('transformations', JSON.stringify(data.transformations))

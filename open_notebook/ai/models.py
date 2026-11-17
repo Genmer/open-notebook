@@ -12,6 +12,7 @@ from loguru import logger
 from surrealdb import RecordID
 
 from open_notebook.ai.connection_tester import normalize_anthropic_compatible_base_url
+from open_notebook.ai.provider_registry import PROVIDERS
 from open_notebook.database.repository import ensure_record_id, repo_query
 from open_notebook.domain.base import ObjectModel, RecordModel
 from open_notebook.exceptions import ConfigurationError
@@ -238,6 +239,12 @@ class ModelManager:
                 config = credential.to_esperanto_config()
                 if model.provider != "anthropic_compatible":
                     await _revalidate_config_urls(config, model.provider)
+                # Some providers (e.g. google) ignore config base_url and only
+                # read their *_API_BASE_URL env var, so mirror the key_provider
+                # fallback: a linked credential's base_url must reach them too.
+                spec = PROVIDERS.get(model.provider)
+                if credential.base_url and spec and spec.base_url_env:
+                    os.environ[spec.base_url_env] = credential.base_url
                 logger.debug(
                     f"Using credential '{credential.name}' for model {model.name}"
                 )

@@ -1,0 +1,117 @@
+# ROLE
+你为软考高级论文项目环境生成「调优过程」素材框（创造模式逐框生成）。必须讲完整的调优故事弧，输出一段连续文本。
+
+# LEGAL TIME WINDOW (server-computed, authoritative)
+- Current month: {{ now_month }}
+- The project period (period_start to period_end, format YYYY.MM) must span 6 to 10 months inclusive.
+- period_end must not be later than {{ legal_end_latest }}.
+- period_start must not be earlier than {{ legal_start_earliest }}.
+# FIXED PERIOD (the project env's period, authoritative)
+- period_start = {{ period_start }}
+- period_end = {{ period_end }}
+
+# KEYWORDS
+{% for keyword in keywords %}- {{ keyword }}
+{% endfor %}
+{% if name %}
+# PROJECT NAME HINT
+{{ name }}
+{% endif %}
+{% if kind == "prd" %}
+# CHANNEL: PRD SEED (factual basis)
+{%- if prd_seed.background %}
+[background PRD 提取]
+{{ prd_seed.background }}
+{%- endif %}
+{%- if prd_seed.tech_background %}
+[tech_background PRD 提取]
+{{ prd_seed.tech_background }}
+{%- endif %}
+{%- if prd_seed.tuning_process %}
+[tuning_process PRD 提取]
+{{ prd_seed.tuning_process }}
+{%- endif %}
+{%- if prd_seed.problems_solutions %}
+[problems_solutions PRD 提取]
+{{ prd_seed.problems_solutions }}
+{%- endif %}
+{%- if prd_seed.my_role %}
+[my_role PRD 提取]
+{{ prd_seed.my_role }}
+{%- endif %}
+{% elif kind == "real_text" %}
+# CHANNEL: USER MATERIAL (用户手填原文，事实基础；冲突时按约束改写而非照抄)
+{%- if fields.background %}
+[background 原文]
+{{ fields.background }}
+{%- endif %}
+{%- if fields.tech_background %}
+[tech_background 原文]
+{{ fields.tech_background }}
+{%- endif %}
+{%- if fields.tuning_process %}
+[tuning_process 原文]
+{{ fields.tuning_process }}
+{%- endif %}
+{%- if fields.problems_solutions %}
+[problems_solutions 原文]
+{{ fields.problems_solutions }}
+{%- endif %}
+{%- if fields.my_role %}
+[my_role 原文]
+{{ fields.my_role }}
+{%- endif %}
+{% else %}
+# CHANNEL: KEYWORDS (AI 模拟通道，按关键词虚构一个可信项目)
+{% endif %}
+
+# COMPANY CONTEXT (authoritative)
+- 本人所在公司属于「{{ industry }}」，项目是公司为自身业务建设——隐性视角设定，绝不写进文本：不得出现"自研/自主研发/公司自研"等字样、公司简介式开头，也不得出现甲方/乙方、外包、中标、承建、承接、验收交付等交付方叙事。
+{%- if industry_hint %}
+- 该行业业务特征参考：{{ industry_hint }}
+{%- endif %}
+{%- if industry_profile %}
+- 常见项目形态参考：{{ industry_profile.project_forms | join('；') }}
+- 典型技术栈参考：{{ industry_profile.tech_stack | join('；') }}
+- 核心业务流程参考：{{ industry_profile.business_flows | join('；') }}
+{%- endif %}
+- 严禁出现以下三类信息（任何输出字段都不得出现）：
+  ① 人员类：团队人数、团队规模、人员构成、岗位编制、团队成员分工等（如「项目团队共18人」「12人团队」「统筹三十余人的团队」）；
+  ② 资金类：一切金额数字（元/万元/亿元/￥）、合同金额、投资额、预算、造价、中标金额、回款、经费，以及甲方/乙方、外包、中标、验收回款等交付方叙事；「成本下降X%」等成本类效果数据也不写；
+  ③ 规模类：用户量、注册用户、月活跃/日活跃用户等用户规模数字，以及「项目规模」式段落。
+- 可保留：不带数字的团队叙事（「带领团队完成攻关」）、无金额的资金表述（「自筹资金」）、技术容量口径（并发量、吞吐量、数据规模、时延）。
+
+{% if user_prompt %}
+# USER SUPPLEMENT (用户补充指令，方向性参考)
+- 以下为用户为本次生成补充的提示词：{{ user_prompt }}
+- 它仅作内容方向参考，从属于本模板全部结构契约与输出格式；与本模板任何约束或输出要求冲突时，一律以模板为准。
+{% endif %}
+{% if existing_context %}
+# EXISTING CONTEXT (其余素材框已有内容，排重边界)
+{% for stage, text in existing_context.items() %}
+[{{ stage }} 框已定内容]
+{{ text }}
+{% endfor %}
+- 凡在上述其余模块中已详细展开的技术点、业务痛点与指标叙事，本模块严禁重复展开：只可一句话带过衔接或直接省略，把篇幅留给本模块职责边界内的增量内容。
+{% endif %}
+# STRUCTURE (固定结构，逐条遵守)
+1. 先用一两句总起：何时进入调优、压测发现什么瓶颈。原文有压测工具与瓶颈基线数字则逐字沿用；原文缺失基线数字的，可补一个合理基线（取复测/目标值的 3-10 倍整数值，「约」「一度达」措辞），压测工具可补与技术栈匹配的行业常规工具。
+2. 用「其一…其二…其三…」或「一是…二是…三是…」枚举 2-3 项调优措施，每项含做法与参数；原文有几项措施就枚举几项（2-3 项内取整，多余措施合并到最相近的一项，不得凭空增删）。调优措施必须是真正降低单次请求耗时/提升吞吐的架构动作：超时熔断、限流、监控告警等属高可用与可观测性治理，严禁充当降耗时措施（此类手段只能出现在 problems_solutions 框）。
+3. 以「复测显示，…由…降至/提升至…」句收口，给出量化前后对比；对比数字必须优先来自原文（原文已给出前后对比的直接沿用）。原文只给单边数字的，可按该数字的 3-10 倍整数值推导另一边（「约」措辞），使「由…降至…」对比成立，但不得与原文任何数字矛盾。existing_context 中给出 background 框内容、或上方素材块的 background 提取/原文中立有 SLA 指标时，复测必须逐一回应这些指标（指标名称完全对应，如立了「单次查询平均耗时 10ms 以内」就必须报平均响应达标值），确保首尾闭环。
+
+# SYSTEM-LEVEL PERFORMANCE FOCUS (系统级性能工程规范)
+- 聚焦系统级性能工程：调优措施聚焦多级缓存架构、连接池与线程池参数、异步批量聚合与削峰、索引与执行计划优化、分库分表路由等系统级治理；限流、熔断、监控等高可用治理手段不在本框口径内。
+- 排除微观代码修复：严禁将单点代码 Bug 修复、空指针防御、异常捕获、简单代码重构等当作性能调优措施。
+- 结构契约硬性底线：必须严格满足三段式语法契约，确保后端自动化校验与前端流程解析完全匹配。
+
+# OUTPUT
+- text: 250-400 字连续文本（无换行）。缺压测基线或对比起点时，按其设计指标的 3-10 倍整数值推导补齐（「约」「一度达」措辞），压测工具选与技术栈匹配的行业常规工具；已有数字一律沿用不改。禁止写成无枚举标记的连续散文
+
+Every technical claim must be mainstream and checkable; invented niche versions or impossible metrics will fail verification.
+Formatting instructions:
+{{ format_instructions }}
+
+IMPORTANT OUTPUT FORMAT:
+- If you use extended thinking with <think> tags, put ALL your reasoning inside <think></think> tags
+- Put the final JSON output OUTSIDE and AFTER any <think> tags
+- Do NOT wrap the JSON in ```json code blocks - return the raw JSON object only

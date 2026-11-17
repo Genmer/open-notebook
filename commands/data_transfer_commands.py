@@ -4,7 +4,8 @@ Format v2 adds model configuration (credential/model/default_models); when the
 export scope includes it, credential api_keys are written decrypted (ADR-014
 risk accepted by product) and re-encrypted on import with the local
 OPEN_NOTEBOOK_ENCRYPTION_KEY. Format v3 adds project environments; format v4
-adds the agent table (chat personas).
+adds the agent table (chat personas); format v5 adds the essay-library
+mark and essay-structure tables (软考范文库标记与分段识别结果).
 
 Key invariants (ADR-011, extended by ADR-014):
 - Progress lives in data_transfer_state:{export,import}; surreal-commands has
@@ -75,10 +76,10 @@ TRANSFER_RETRY_CONFIG = {
     "retry_log_level": "warning",
 }
 
-FORMAT_VERSION = 4
+FORMAT_VERSION = 5
 # v1 packages (data/files only) stay importable; model members in a v1 package
 # are a packaging bug and reject the whole import.
-SUPPORTED_FORMAT_VERSIONS = (1, 2, 3, 4)
+SUPPORTED_FORMAT_VERSIONS = (1, 2, 3, 4, 5)
 EXPORT_BATCH = 500
 WRITE_BATCH = 100
 # Per-file skip details kept for the summary; beyond this only the counter
@@ -102,6 +103,8 @@ DATA_TABLES = (
     "source_insight",
     "note",
     "source_annotation",
+    "model_essay_mark",
+    "ruankao_essay_structure",
 )
 # reference (in=source, out=notebook) is the notebook→source membership edge
 # (see Notebook.get_sources); artifact = note→notebook (and source_insight→
@@ -214,6 +217,20 @@ TABLE_FIELDS: Dict[str, Tuple[str, ...]] = {
         "created",
         "updated",
     ),
+    "model_essay_mark": (
+        "target_type",
+        "source",
+        "source_group",
+        "created",
+        "updated",
+    ),
+    "ruankao_essay_structure": (
+        "source",
+        "sections",
+        "confidence",
+        "created",
+        "updated",
+    ),
     "transformation": (
         "name",
         "title",
@@ -320,6 +337,8 @@ TABLE_FIELDS: Dict[str, Tuple[str, ...]] = {
         "my_role",
         "scale",
         "generic_paragraph",
+        "generic_background",
+        "generic_closing",
         "status",
         "draft_content",
         "verified_snapshot",
@@ -328,6 +347,10 @@ TABLE_FIELDS: Dict[str, Tuple[str, ...]] = {
         "ai_assisted",
         "materials",
         "materials_selection",
+        "tech_cards",
+        "creation_draft",
+        "prd_content",
+        "prd_filename",
         "created",
         "updated",
     ),
@@ -354,6 +377,8 @@ RECORD_FIELDS: Dict[str, Set[str]] = {
     EMBEDDING_TABLE: {"source"},
     "model": {"credential"},
     "source_annotation": {"source"},
+    "model_essay_mark": {"source", "source_group"},
+    "ruankao_essay_structure": {"source"},
     "project_env_verification": {"project_env"},
 }
 DATETIME_FIELDS = {"created", "updated", "last_viewed_at", "last_classified_at"}
@@ -650,6 +675,13 @@ def _notebook_scope_filters(
         EMBEDDING_TABLE: ("source IN $sources", {"sources": source_rids}),
         # personal reading marks follow their source into the topic package
         "source_annotation": ("source IN $sources", {"sources": source_rids}),
+        # 分段识别结果跟来源走；范文库标记是全局红线状态，来源级标记跟
+        # 来源、文件夹级标记整表带走（restore 到空库时不缺引用）
+        "ruankao_essay_structure": ("source IN $sources", {"sources": source_rids}),
+        "model_essay_mark": (
+            "(source IN $sources) OR (target_type = 'source_group')",
+            {"sources": source_rids},
+        ),
         # membership edges: keep only the pairs owned by the selection
         "refers_to": ("out IN $notebooks", {"notebooks": notebook_rids}),
         "artifact": ("out IN $notebooks", {"notebooks": notebook_rids}),
@@ -1290,6 +1322,13 @@ def _validate_package(zf: zipfile.ZipFile) -> PackageManifest:
         raise ValueError("project_env members require package format_version 3")
     if manifest.format_version < 4 and data_tables & {"agent"}:
         raise ValueError("agent members require package format_version 4")
+    if manifest.format_version < 5 and data_tables & {
+        "model_essay_mark",
+        "ruankao_essay_structure",
+    }:
+        raise ValueError(
+            "essay mark/structure members require package format_version 5"
+        )
     if manifest.package_type == "models" and data_tables - set(MODEL_CONFIG_TABLES):
         unexpected = sorted(data_tables - set(MODEL_CONFIG_TABLES))
         raise ValueError(
@@ -1789,7 +1828,8 @@ async def import_data_command(input_data: ImportDataInput) -> ImportDataOutput:
                         # An in-flight status can never finish after the move:
                         # mark it failed with a progress note telling the user
                         # to re-verify (an env that never verified is useless
-                        # but harmless).
+                        # but harmless). creation_pending 除外：素材流无后台
+                        # 任务，creation_draft 随包迁移后可断点续作。
                         if str(prepared.get("status") or "") in (
                             "pending",
                             "material_pending",

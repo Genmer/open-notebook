@@ -17,8 +17,8 @@ import type { Quad } from '@/lib/pdf/annotation-anchor'
 export const ANNOTATION_COLORS = ['gold', 'fern', 'plum', 'slate', 'clay'] as const
 export type AnnotationColor = (typeof ANNOTATION_COLORS)[number]
 
-/** Underline shapes (plan §4.3). */
-export const ANNOTATION_LINE_STYLES = ['wavy', 'straight'] as const
+/** Ink shapes: wavy/straight underlines plus mark = highlighter background. */
+export const ANNOTATION_LINE_STYLES = ['wavy', 'straight', 'mark'] as const
 export type AnnotationLineStyle = (typeof ANNOTATION_LINE_STYLES)[number]
 
 /** W3C TextQuoteSelector-style anchor for the parsed-text view (plan §5.3). */

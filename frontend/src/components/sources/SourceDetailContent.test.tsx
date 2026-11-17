@@ -102,6 +102,11 @@ vi.mock('sonner', () => ({
   },
 }))
 
+const detailPushMock = vi.fn()
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: detailPushMock, replace: vi.fn(), prefetch: vi.fn() }),
+}))
+
 const mockSourcesGet = vi.mocked(sourcesApi.get)
 const mockListInsights = vi.mocked(insightsApi.listForSource)
 const mockCreateInsight = vi.mocked(insightsApi.create)
@@ -497,5 +502,35 @@ describe('SourceDetailContent PDF viewer entry', () => {
 
     await screen.findByTestId('open-pdf-viewer')
     expect(screen.queryByTestId('pdf-viewer-mock')).not.toBeInTheDocument()
+  })
+})
+
+describe('SourceDetailContent essay workbench entry (T11)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockListInsights.mockResolvedValue([])
+    mockListTransformations.mockResolvedValue([])
+  })
+
+  it('is_essay=true 渲染入口；点击跳转 /ruankao?tab=essay&read=<id>', async () => {
+    mockSourcesGet.mockResolvedValue({ ...loadedSource, is_essay: true })
+
+    renderContent(undefined, 'source:loaded')
+    const btn = await screen.findByTestId('source-detail-open-essay')
+    expect(btn).toHaveTextContent('sources.openEssayWorkbench')
+
+    fireEvent.click(btn)
+    expect(detailPushMock).toHaveBeenCalledWith(
+      `/ruankao?tab=essay&read=${encodeURIComponent('source:loaded')}`,
+    )
+  })
+
+  it('is_essay=false 不渲染入口', async () => {
+    mockSourcesGet.mockResolvedValue({ ...loadedSource, is_essay: false })
+
+    renderContent(undefined, 'source:loaded')
+    await screen.findByText('Loaded source')
+    expect(screen.queryByTestId('source-detail-open-essay')).not.toBeInTheDocument()
+    expect(screen.queryByText('sources.openEssayWorkbench')).not.toBeInTheDocument()
   })
 })

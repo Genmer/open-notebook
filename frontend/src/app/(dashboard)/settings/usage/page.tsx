@@ -1,6 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
+import dynamic from 'next/dynamic'
 import { AppShell } from '@/components/layout/AppShell'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -19,8 +20,9 @@ import { Download, Gauge, RotateCcw, Trash2 } from 'lucide-react'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { useSettings, useUpdateSettings } from '@/lib/hooks/use-settings'
 import { useClearUsage, useUsageRecords, useUsageSummary } from '@/lib/hooks/use-usage'
-import UsageTrendChart from '@/components/usage/UsageTrendChart'
-import UsageModelDonut from '@/components/usage/UsageModelDonut'
+// recharts 整包较重，两个图表组件按需加载（热力图是纯 CSS 格子，保持静态导入）
+const UsageTrendChart = dynamic(() => import('@/components/usage/UsageTrendChart'), { ssr: false })
+const UsageModelDonut = dynamic(() => import('@/components/usage/UsageModelDonut'), { ssr: false })
 import UsageHeatmap from '@/components/usage/UsageHeatmap'
 import UsageToolbar from '@/components/usage/UsageToolbar'
 import UsageSummaryStats from '@/components/usage/UsageSummaryStats'

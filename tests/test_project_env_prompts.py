@@ -304,7 +304,7 @@ def test_generic_paragraph_template_demands_placeholders_and_underline():
     text = _render_generic_paragraph("real")
     assert "____" in text
     assert "<u>" in text
-    assert "200-400" in text
+    assert "320-450" in text
 
 
 def test_generic_paragraph_template_mock_vs_real_branches_differ():
@@ -318,11 +318,10 @@ def test_generic_paragraph_template_mock_vs_real_branches_differ():
 
 def test_generic_paragraph_template_carries_self_developed_constraint_with_industry():
     text = _render_generic_paragraph("real", industry="物流行业")
-    assert "「物流行业」" in text
     assert "公司自研" in text  # 禁令点名禁写的字样
-    assert "隐性视角" in text  # 自研是隐性设定，不写进正文
-    assert "我司启动" in text  # 论文惯例开头句式
-    assert "公司简介" in text  # 禁公司简介式开头
+    assert "隐性视角" in text  # 自研是隐性设定，不写进正文（无行业条件，恒渲染）
+    assert "立项启动" in text  # 论文惯例开头句式
+    assert "公文" in text  # 禁公文宣传体腔调
     assert "甲方/乙方、外包、中标、承建、承接、验收交付" in text
 
 
@@ -330,7 +329,7 @@ def test_generic_paragraph_template_self_developed_degrades_without_industry():
     text = _render_generic_paragraph("real", industry="")
     assert "公司自研" in text
     assert "隐性视角" in text
-    assert "我司启动" in text
+    assert "立项启动" in text
     assert "「」" not in text  # 空行业不得渲染出空括号
 
 
@@ -421,6 +420,8 @@ async def test_parse_prd_draft_passes_through_to_invoke_json():
         budget=None,
         validator=None,
         max_tokens=4096,
+        on_delta=None,
+        on_stage=None,
     ):
         captured.update(
             template=template,
@@ -430,6 +431,8 @@ async def test_parse_prd_draft_passes_through_to_invoke_json():
             budget=budget,
             validator=validator,
             max_tokens=max_tokens,
+            on_delta=on_delta,
+            on_stage=on_stage,
         )
         return PrdParseDraft(name="TMS 系统")
 
@@ -441,12 +444,16 @@ async def test_parse_prd_draft_passes_through_to_invoke_json():
 
     assert isinstance(result, PrdParseDraft)
     assert captured["template"] == "project_env/prd_parse"
-    assert captured["data"] == {"prd_text": "PRD 原文……"}
+    # user_prompt 键恒置：无辅助提示词时为 None（模板 if 判空不渲染该段）
+    assert captured["data"] == {"prd_text": "PRD 原文……", "user_prompt": None}
     assert captured["result_model"] is PrdParseDraft
     assert captured["model_id"] == "model:light"
     assert captured["budget"] is None
     assert captured["max_tokens"] == 8192
     assert captured["validator"] is not None
+    # 无钩子调用保持原路径：on_delta/on_stage 显式 None 透传
+    assert captured["on_delta"] is None
+    assert captured["on_stage"] is None
 
 
 @pytest.mark.asyncio
@@ -1264,3 +1271,682 @@ class TestPipelineIndustryProfile:
         assert all(data["industry_profile"] is None for data in captured.values()), (
             captured
         )
+
+
+# --- 创造模式模板（creation/*.jinja） ---
+
+
+def _creation_ctx(kind: str = "keywords", **extra) -> dict:
+    ctx = {
+        "kind": kind,
+        "keywords": ["微服务"],
+        "industry": "物流行业",
+        "industry_hint": "",
+        "industry_profile": None,
+        "name": "TMS 系统",
+        "period_start": "2025.01",
+        "period_end": "2025.08",
+        **_WINDOW,
+    }
+    ctx.update(extra)
+    return ctx
+
+
+_CREATION_CASES = [
+    ("project_env/creation/background", "background"),
+    ("project_env/creation/tuning", "tuning"),
+    ("project_env/creation/problems", "problems"),
+]
+
+
+@pytest.mark.parametrize(
+    "template,stage",
+    _CREATION_CASES,
+    ids=["background", "tuning", "problems"],
+)
+def test_creation_text_templates_carry_common_header(template: str, stage: str):
+    """契约：共同头（合法时间窗/公司上下文/三类禁写）与 format_instructions
+    注入必须在位，固定 period 直接下发。"""
+    from open_notebook.ai.project_env_pipeline import (
+        CreationBackground,
+        CreationBoxText,
+    )
+
+    model = CreationBackground if stage == "background" else CreationBoxText
+    text = _render(template, model, _creation_ctx())
+
+    assert "2026.10" in text  # now_month
+    assert "2024.12" in text  # legal_start_earliest
+    assert "2025.09" in text  # legal_end_latest
+    assert "period_start = 2025.01" in text
+    assert "「物流行业」" in text
+    assert "① 人员类" in text and "② 资金类" in text and "③ 规模类" in text
+    assert "甲方" in text and "外包" in text
+    assert '"text"' in text  # format_instructions schema 注入
+
+
+def test_creation_templates_render_channel_sections():
+    from open_notebook.ai.project_env_pipeline import (
+        CreationBackground,
+        CreationBoxText,
+    )
+
+    prd_text = _render(
+        "project_env/creation/background",
+        CreationBackground,
+        _creation_ctx("prd", prd_seed={"background": "PRD 背景原文。"}),
+    )
+    assert "[background PRD 提取]" in prd_text
+    assert "PRD 背景原文。" in prd_text
+
+    real_text = _render(
+        "project_env/creation/tuning",
+        CreationBoxText,
+        _creation_ctx("real_text", fields={"tuning_process": "用户调优原文。"}),
+    )
+    assert "[tuning_process 原文]" in real_text
+    assert "用户调优原文。" in real_text
+
+    keywords_text = _render(
+        "project_env/creation/problems",
+        CreationBoxText,
+        _creation_ctx("keywords"),
+    )
+    assert "PRD 提取" not in keywords_text
+    assert "原文]" not in keywords_text
+
+
+def test_creation_background_template_carries_output_contracts():
+    from open_notebook.ai.project_env_pipeline import CreationBackground
+
+    text = _render(
+        "project_env/creation/background", CreationBackground, _creation_ctx()
+    )
+    # 句式契约与 my_role 口径逐字取自 mock_generate.jinja
+    assert "开头句式：行业趋势或业务痛点切入" in text
+    assert "我司启动了××系统的项目建设" in text
+    assert (
+        "my_role: 100-200 字，第一人称的角色与职责（项目负责人/架构师口吻，不越位）"
+        in text
+    )
+
+
+def test_creation_tuning_template_carries_structure_and_derivation():
+    from open_notebook.ai.project_env_pipeline import CreationBoxText
+
+    text = _render("project_env/creation/tuning", CreationBoxText, _creation_ctx())
+    # STRUCTURE 三条与推导/禁散文口径逐字取自 tuning_regenerate / draft_from_prd
+    assert "1. 先用一两句总起" in text
+    assert "2. 用「其一…其二…其三…」或「一是…二是…三是…」枚举 2-3 项调优措施" in text
+    assert "3. 以「复测显示，…由…降至/提升至…」句收口" in text
+    assert "3-10 倍整数值推导补齐（「约」「一度达」措辞）" in text
+    assert "禁止写成无枚举标记的连续散文" in text
+
+
+def test_creation_tech_cards_template_renders_mode_rules():
+    from open_notebook.ai.project_env_pipeline import CreationCardsDraft
+
+    base = _creation_ctx()
+    normal = _render(
+        "project_env/creation/tech_cards",
+        CreationCardsDraft,
+        {**base, "existing_names": [], "mode": "normal"},
+    )
+    assert "6-8 张" in normal
+    assert "cache | map | solver | model | database | framework | other" in normal
+    assert "GA 不得晚于 period_start（2025.01）" in normal
+    assert "30-80 字中文" in normal
+    assert '"cards"' in normal
+
+    more = _render(
+        "project_env/creation/tech_cards",
+        CreationCardsDraft,
+        {**base, "existing_names": ["Redis"], "mode": "more"},
+    )
+    assert "至多 4 张" in more
+    assert "Redis" in more
+
+    polish = _render(
+        "project_env/creation/tech_cards",
+        CreationCardsDraft,
+        {**base, "existing_names": ["Redis"], "mode": "polish"},
+    )
+    assert "更主流/更前沿" in polish
+
+
+def test_creation_tech_paragraph_template_covers_all_cards():
+    from open_notebook.ai.project_env_pipeline import CreationBoxText
+
+    cards = [
+        {"name": "Redis", "version": "7.0", "kind": "cache", "description": "缓存。"},
+        {"name": "Kafka", "version": "", "kind": "framework", "description": "消息。"},
+    ]
+    text = _render(
+        "project_env/creation/tech_paragraph",
+        CreationBoxText,
+        {**_creation_ctx(), "cards": cards},
+    )
+    assert "Redis 7.0（cache）：缓存。" in text
+    assert "Kafka（framework）：消息。" in text
+    assert "主干选型深度权衡" in text
+    assert "架构拓扑分层归类" in text
+    assert "报菜名" in text
+    assert "覆盖全部选中卡片" not in text
+    assert "250-400 字" in text
+
+
+# --- 用户补充提示词受控段落（六模板：非空渲染方向参考，空串零痕迹） ---
+
+
+def _render_user_prompt_case(template_id: str, user_prompt: str) -> str:
+    """六模板按各自必带变量渲染；generic_paragraph 无 parser 直渲染。"""
+    from open_notebook.ai.project_env_pipeline import (
+        CreationBackground,
+        CreationBoxText,
+        CreationCardsDraft,
+    )
+
+    if template_id in ("generic_paragraph", "generic_background", "generic_closing"):
+        return Prompter(prompt_template=f"project_env/{template_id}").render(
+            data={
+                "name": "电商平台重构",
+                "period_start": "2025.01",
+                "period_end": "2025.08",
+                "source_type": "real",
+                "industry": "物流行业",
+                "fields": [{"field": "background", "text": "微服务化改造"}],
+                "user_prompt": user_prompt,
+            }
+        )
+    base = _creation_ctx()
+    if template_id == "tech_cards":
+        return _render(
+            "project_env/creation/tech_cards",
+            CreationCardsDraft,
+            {
+                **base,
+                "existing_names": [],
+                "mode": "normal",
+                "user_prompt": user_prompt,
+            },
+        )
+    if template_id == "tech_paragraph":
+        return _render(
+            "project_env/creation/tech_paragraph",
+            CreationBoxText,
+            {
+                **base,
+                "cards": [
+                    {
+                        "name": "Redis",
+                        "version": "7.0",
+                        "kind": "cache",
+                        "description": "d",
+                    }
+                ],
+                "user_prompt": user_prompt,
+            },
+        )
+    model = CreationBackground if template_id == "background" else CreationBoxText
+    return _render(
+        f"project_env/creation/{template_id}",
+        model,
+        {**base, "user_prompt": user_prompt},
+    )
+
+
+@pytest.mark.parametrize(
+    "template_id",
+    [
+        "background",
+        "tech_cards",
+        "tech_paragraph",
+        "tuning",
+        "problems",
+        "generic_paragraph",
+        "generic_background",
+        "generic_closing",
+    ],
+)
+def test_user_prompt_section_renders_direction_reference(template_id: str):
+    text = _render_user_prompt_case(template_id, "用户方向X")
+    assert "用户方向X" in text
+    assert "用户补充指令" in text
+    assert "以模板为准" in text  # 冲突裁决口径必须在场
+
+
+@pytest.mark.parametrize(
+    "template_id",
+    [
+        "background",
+        "tech_cards",
+        "tech_paragraph",
+        "tuning",
+        "problems",
+        "generic_paragraph",
+        "generic_background",
+        "generic_closing",
+    ],
+)
+def test_user_prompt_empty_renders_no_section(template_id: str):
+    text = _render_user_prompt_case(template_id, "")
+    assert "用户补充指令" not in text
+    assert "USER SUPPLEMENT" not in text
+
+
+def test_prd_parse_template_code_elevation_and_mece_boundaries():
+    """T2 契约：prd_parse 模板包含代码升维契约、正反 Few-shot 与 MECE 4 模块边界。"""
+    from open_notebook.ai.project_env_pipeline import PrdParseDraft
+
+    parser: PydanticOutputParser = PydanticOutputParser(pydantic_object=PrdParseDraft)
+    text = Prompter(
+        prompt_template="project_env/prd_parse",
+        parser=parser,  # type: ignore[arg-type]
+    ).render(data={"prd_text": "PRD 需求文本。"})
+
+    assert "CODE ELEVATION" in text
+    assert "代码升维契约" in text
+    assert "严禁微观代码流水账" in text
+    assert "@Transactional" in text
+    assert "OrderDispatchService" in text
+    assert "MECE 4 模块边界" in text
+    assert "各司其职，绝不交叉重叠" in text
+
+
+def test_draft_from_prd_template_code_elevation_and_mece_boundaries():
+    """T3 契约：draft_from_prd 模板包含代码升维契约与 MECE 4 模块边界。"""
+    text = _render_prd_draft({"background": "PRD 背景。"})
+
+    assert "CODE ELEVATION" in text
+    assert "代码升维契约" in text
+    assert "严禁微观代码流水账" in text
+    assert "@Transactional" in text
+    assert "MECE 4 模块边界" in text
+    assert "各司其职，绝不交叉重叠" in text
+
+
+def test_creation_problems_template_architectural_focus_and_pairing():
+    """T4 契约：problems 模板聚焦架构级攻坚、清晰配对与 MECE 独立性。"""
+    from open_notebook.ai.project_env_pipeline import CreationBoxText
+
+    text = _render(
+        "project_env/creation/problems",
+        CreationBoxText,
+        _creation_ctx(),
+    )
+    assert "ARCHITECTURAL FOCUS & PROBLEM PAIRING" in text
+    assert "聚焦架构级关键攻关" in text
+    assert "严禁微观代码修补与低阶 Bug" in text
+    assert "NullPointerException" in text
+    assert "清晰配对引导标记" in text
+    assert "边界独立（MECE）" in text
+
+
+def test_tuning_templates_system_level_performance_and_contract():
+    """T5 契约：tuning 与 tuning_regenerate 模板统一聚焦系统级性能工程并遵守结构契约底线。"""
+    from open_notebook.ai.project_env_pipeline import CreationBoxText
+
+    text_creation = _render(
+        "project_env/creation/tuning", CreationBoxText, _creation_ctx()
+    )
+    assert "SYSTEM-LEVEL PERFORMANCE FOCUS" in text_creation
+    assert "系统级性能工程" in text_creation
+    assert "排除微观代码修复" in text_creation
+    assert "结构契约硬性底线" in text_creation
+
+    text_regen = Prompter(prompt_template="project_env/tuning_regenerate").render(
+        data={
+            "name": "TMS 系统",
+            "period_start": "2025.01",
+            "period_end": "2025.08",
+            "source_type": "real",
+            "original": "原调优过程。其一，做法一。其二，做法二。复测显示，时延由300ms降至50ms。",
+            "fields": [],
+        }
+    )
+    assert "SYSTEM-LEVEL PERFORMANCE FOCUS" in text_regen
+    assert "系统级性能工程" in text_regen
+    assert "排除微观代码修复" in text_regen
+    assert "结构契约硬性底线" in text_regen
+
+
+def test_generic_paragraph_and_mock_generate_discipline():
+    """T6 & T7 契约：generic_paragraph 杜绝分号生硬排比；mock_generate 强化术语规范与自造词禁令。"""
+    from open_notebook.ai.project_env_pipeline import MockDraft
+
+    text_generic = Prompter(prompt_template="project_env/generic_paragraph").render(
+        data={
+            "name": "电商系统",
+            "period_start": "2025.01",
+            "period_end": "2025.08",
+            "source_type": "real",
+            "industry": "电商行业",
+            "fields": [{"field": "background", "text": "改造"}],
+            "user_prompt": "",
+        }
+    )
+    assert "杜绝分号生硬排比" in text_generic
+    assert (
+        "杜绝“采用<u>A</u>；采用<u>B</u>；采用<u>C</u>”式的分号生硬排比" in text_generic
+    )
+
+    text_mock = _render(
+        "project_env/mock_generate",
+        MockDraft,
+        {
+            "keywords": ["微服务"],
+            "name": "",
+            "fixed_period_start": "",
+            "fixed_period_end": "",
+            "feedback": "",
+            "industry": "物流行业",
+            "industry_hint": "",
+            "industry_profile": None,
+            **_WINDOW,
+        },
+    )
+    assert "TERMINOLOGY & ARCHITECTURAL DISCIPLINE" in text_mock
+    assert "术语规范与严禁自造词" in text_mock
+    assert "严禁自造词与比喻式复合词" in text_mock
+    assert "锚定行业主流标准规范" in text_mock
+    assert "MECE 4 模块边界清晰独立" in text_mock
+
+
+# --- 质量属性因果校验（TRIAGE）与叙事负面清单 ---
+
+
+def test_prd_parse_template_triage_closure_and_negative_list():
+    """契约：prd_parse 带质量属性预分拣、因果机理铁律、SLA 首尾闭环与
+    叙事负面清单；MECE 边界补框架/压测数值禁令与三难题方向。"""
+    from open_notebook.ai.project_env_pipeline import PrdParseDraft
+
+    parser: PydanticOutputParser = PydanticOutputParser(pydantic_object=PrdParseDraft)
+    text = Prompter(
+        prompt_template="project_env/prd_parse",
+        parser=parser,  # type: ignore[arg-type]
+    ).render(data={"prd_text": "PRD 需求文本。"})
+
+    assert "QUALITY-ATTRIBUTE TRIAGE" in text
+    assert "质量属性预分拣" in text
+    assert "只能进 tuning_process" in text
+    assert "只能进 problems_solutions" in text
+    assert "超时约束拦截不了几十毫秒级的慢请求" in text
+    assert "不降低单次请求的计算耗时" in text
+    assert "NARRATIVE NEGATIVE LIST" in text
+    assert "叙事负面清单" in text
+    assert "报菜名" in text
+    # SLA 首尾闭环 + MECE 强化
+    assert "逐一回应" in text
+    assert "首尾闭环" in text
+    assert "严禁出现具体框架与数据库产品名" in text
+    assert "纵向架构分层" in text and "横向微服务拆分" in text
+    assert "严禁出现具体压测数值" in text
+    assert "算力物理隔离" in text
+    assert "多级柔性降级兜底" in text
+
+
+def test_creation_tuning_template_carries_triage_and_sla_closure():
+    """契约：tuning 的 STRUCTURE 带质量属性分拣令（超时熔断/限流/监控严禁
+    充当降耗时措施）与复测回应 background SLA 指标名。"""
+    from open_notebook.ai.project_env_pipeline import CreationBoxText
+
+    text = _render("project_env/creation/tuning", CreationBoxText, _creation_ctx())
+    assert "严禁充当降耗时措施" in text
+    assert "只能出现在 problems_solutions 框" in text
+    # 闭环条件覆盖 existing_context 与素材块两路来源
+    assert "existing_context 中给出 background 框内容" in text
+    assert "复测必须逐一回应" in text
+    assert "首尾闭环" in text
+
+
+def test_creation_problems_template_carries_fixed_directions_and_dedup():
+    """契约：problems 优先三个架构级攻关方向，且严禁复读 tuning_process
+    已写的性能优化点。"""
+    from open_notebook.ai.project_env_pipeline import CreationBoxText
+
+    text = _render("project_env/creation/problems", CreationBoxText, _creation_ctx())
+    assert "异构数据源与本地缓存的最终一致性保障" in text
+    assert "算力物理隔离" in text
+    assert "多级柔性降级兜底" in text
+    assert "tuning_process 框已写明的性能优化点严禁复读" in text
+
+
+def test_creation_tech_paragraph_template_two_plus_one_tradeoff():
+    """契约：tech_paragraph 无「逐一点到全部卡片」死命令，改为 2+1 选型
+    权衡口径（2 个核心技术深展开，其余分层一句话融入）。"""
+    from open_notebook.ai.project_env_pipeline import CreationBoxText
+
+    cards = [
+        {"name": "Redis", "version": "7.0", "kind": "cache", "description": "缓存。"},
+        {"name": "Kafka", "version": "", "kind": "framework", "description": "消息。"},
+    ]
+    text = _render(
+        "project_env/creation/tech_paragraph",
+        CreationBoxText,
+        {**_creation_ctx(), "cards": cards},
+    )
+    assert "2 个最具代表性的核心技术" in text
+    assert "trade-off" in text
+    assert "不逐一点名排队" in text
+    assert "逐一点到" not in text
+    assert "覆盖全部选中卡片" not in text
+
+
+# --- creation 模板 existing_context 排重注入（传/不传两分支） ---
+
+_EXISTING_CONTEXT_SAMPLE = {
+    "background": "为了支撑电子围栏业务，我司启动了空间信息管理系统的项目建设，要求单次空间相交查询平均响应 10ms 以内。",
+    "problems_solutions": "其一，异构数据源与本地缓存的一致性保障。对此，解决方案为：事件驱动加定时对账。",
+}
+
+
+def _render_creation_by_id(template_id: str, extra: dict) -> str:
+    from open_notebook.ai.project_env_pipeline import (
+        CreationBackground,
+        CreationBoxText,
+        CreationCardsDraft,
+    )
+
+    data = {**_creation_ctx(), **extra}
+    if template_id == "tech_cards":
+        return _render(
+            "project_env/creation/tech_cards",
+            CreationCardsDraft,
+            {**data, "existing_names": [], "mode": "normal"},
+        )
+    if template_id == "tech_paragraph":
+        return _render(
+            "project_env/creation/tech_paragraph",
+            CreationBoxText,
+            {
+                **data,
+                "cards": [
+                    {
+                        "name": "Redis",
+                        "version": "7.0",
+                        "kind": "cache",
+                        "description": "缓存。",
+                    }
+                ],
+            },
+        )
+    model = CreationBackground if template_id == "background" else CreationBoxText
+    return _render(f"project_env/creation/{template_id}", model, data)
+
+
+@pytest.mark.parametrize(
+    "template_id",
+    ["background", "tech_cards", "tech_paragraph", "tuning", "problems"],
+)
+def test_creation_templates_render_existing_context_block(template_id: str):
+    """契约：existing_context 非空时五个 creation 模板都渲染排重边界段。"""
+    text = _render_creation_by_id(
+        template_id, {"existing_context": _EXISTING_CONTEXT_SAMPLE}
+    )
+
+    assert "# EXISTING CONTEXT" in text
+    assert "排重边界" in text
+    for stage, content in _EXISTING_CONTEXT_SAMPLE.items():
+        assert f"[{stage} 框已定内容]" in text
+        assert content in text
+    assert "严禁重复展开" in text
+
+
+@pytest.mark.parametrize(
+    "template_id",
+    ["background", "tech_cards", "tech_paragraph", "tuning", "problems"],
+)
+def test_creation_templates_drop_existing_context_without_payload(template_id: str):
+    """契约：existing_context 缺省或空 dict 都不渲染排重段。"""
+    extras: tuple[dict[str, dict], ...] = ({}, {"existing_context": {}})
+    for extra in extras:
+        text = _render_creation_by_id(template_id, extra)
+        assert "EXISTING CONTEXT" not in text
+        assert "框已定内容" not in text
+
+
+# --- 多通道对齐（draft_from_prd / mock_generate 同步 TRIAGE 条款） ---
+
+
+def test_draft_from_prd_template_carries_triage_and_negative_list():
+    text = _render_prd_draft({"background": "PRD 背景。"})
+
+    assert "QUALITY-ATTRIBUTE TRIAGE" in text
+    assert "NARRATIVE NEGATIVE LIST" in text
+    assert "超时约束拦截不了几十毫秒级的慢请求" in text
+    assert "首尾闭环" in text
+    assert "算力物理隔离" in text
+    assert "严禁出现具体压测数值" in text
+
+
+def test_mock_generate_template_carries_triage_and_negative_list():
+    from open_notebook.ai.project_env_pipeline import MockDraft
+
+    text = _render(
+        "project_env/mock_generate",
+        MockDraft,
+        {
+            "keywords": ["微服务"],
+            "name": "",
+            "fixed_period_start": "",
+            "fixed_period_end": "",
+            "feedback": "",
+            "industry": "物流行业",
+            "industry_hint": "",
+            "industry_profile": None,
+            **_WINDOW,
+        },
+    )
+
+    assert "质量属性预分拣" in text
+    assert "超时约束拦截不了几十毫秒级的慢请求" in text
+    assert "叙事负面清单" in text
+    assert "首尾闭环" in text
+    assert "算力物理隔离" in text
+
+
+# --- 多通道分拣令补遗：双向归类令与负面清单关键句逐字在位 ---
+
+
+def test_draft_from_prd_template_triage_lists_both_field_destinations():
+    """契约：draft_from_prd 的 TRIAGE 归类令必须双向齐备——降耗时手段只能进
+    tuning_process、高可用/一致性/隔离手段只能进 problems_solutions；负面清单
+    点名顿号分号报菜名。单向缺失时模型无从归档另一类手段。"""
+    text = _render_prd_draft({"background": "PRD 背景。"})
+
+    assert "只能进 tuning_process" in text
+    assert "只能进 problems_solutions" in text
+    assert "严禁用顿号（、）和分号（；）堆砌技术名词" in text
+    assert "报菜名" in text
+
+
+def test_mock_generate_template_triage_lists_both_field_destinations():
+    """契约：mock_generate 的单行版质量属性预分拣同样保留双向归类令与
+    报菜名禁令（两个「只能进」都不得在改写中丢失）。"""
+    from open_notebook.ai.project_env_pipeline import MockDraft
+
+    text = _render(
+        "project_env/mock_generate",
+        MockDraft,
+        {
+            "keywords": ["微服务"],
+            "name": "",
+            "fixed_period_start": "",
+            "fixed_period_end": "",
+            "feedback": "",
+            "industry": "物流行业",
+            "industry_hint": "",
+            "industry_profile": None,
+            **_WINDOW,
+        },
+    )
+
+    assert "只能进 tuning_process" in text
+    assert "只能进 problems_solutions" in text
+    assert "顿号（、）和分号（；）" in text
+    assert "报菜名" in text
+
+
+def test_creation_problems_template_no_forcing_and_breaker_direction():
+    """契约：problems ③ 方向点名高可用超时熔断（熔断降级），且素材不足时
+    明示降档到 2-3 个、不得硬凑编造。"""
+    from open_notebook.ai.project_env_pipeline import CreationBoxText
+
+    text = _render("project_env/creation/problems", CreationBoxText, _creation_ctx())
+    assert "高可用超时熔断" in text
+    assert "按素材实际内容提炼 2-3 个" in text
+    assert "不得硬凑编造" in text
+
+
+# --- generic_background 与 generic_closing 双段模板契约测试 ---
+
+
+def _render_dual_part(
+    template_name: str, source_type: str = "real", user_prompt: str = ""
+) -> str:
+    return Prompter(prompt_template=f"project_env/{template_name}").render(
+        data={
+            "name": "高并发电商交易系统",
+            "period_start": "2024.03",
+            "period_end": "2024.11",
+            "source_type": source_type,
+            "fields": [
+                {"field": "background", "text": "订单核心系统重构"},
+                {"field": "tech_background", "text": "Spring Cloud 与 TiDB 架构"},
+            ],
+            "user_prompt": user_prompt,
+        }
+    )
+
+
+def test_generic_background_template_contract():
+    text = _render_dual_part("generic_background", "real")
+    assert "380-420" in text
+    assert "NO line breaks" in text
+    assert "_____________" in text
+    assert "<u>" in text
+    assert "绝对红线禁令" in text
+    assert "投资金额" in text or "研发经费" in text
+    assert "隐性视角设定" in text
+    assert "公司自研" in text
+    assert "ONLY facts" in text
+
+
+def test_generic_closing_template_contract():
+    text = _render_dual_part("generic_closing", "real")
+    assert "350-400" in text
+    assert "NO line breaks" in text
+    assert "_____________" in text
+    assert "<u>" in text
+    assert "绝对红线禁令" in text
+    assert "严禁管理人员加班" in text
+    assert "隐性视角设定" in text
+    assert "Trade-off" in text or "架构权衡" in text
+    assert "ONLY facts" in text
+
+
+def test_generic_dual_templates_mock_branch():
+    bg_mock = _render_dual_part("generic_background", "mock")
+    cl_mock = _render_dual_part("generic_closing", "mock")
+    assert "AI-simulated fiction" in bg_mock
+    assert "AI-simulated fiction" in cl_mock

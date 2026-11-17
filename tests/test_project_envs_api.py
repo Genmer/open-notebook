@@ -280,6 +280,50 @@ def test_selectable_view_filters_pending_keeps_needs_review():
     assert by_id["project_env:nr"]["session_ref_count"] == 3
 
 
+def test_list_strips_draft_content_only_for_verified_rows():
+    """列表剥离：verified 行的草稿已抄回主字段，剥掉省负载且展示不变；
+    pending/needs_review（尤其 mock）的正文可能只存在草稿里——剥了弹窗
+    （弹窗 env 取自列表数据，draft 优先回退主字段）就空了，必须原样保留。"""
+    client = _client()
+    envs = [
+        _env(
+            id="project_env:v",
+            status="verified",
+            draft_content={"background": "已收口草稿"},
+        ),
+        _env(
+            id="project_env:p",
+            status="pending",
+            draft_content={"background": "待定草稿"},
+        ),
+        _env(
+            id="project_env:nr",
+            status="needs_review",
+            source_type="mock",
+            draft_content={"background": "待复核草稿"},
+        ),
+    ]
+    with (
+        patch(
+            "api.routers.project_envs.ProjectEnv.get_all",
+            new_callable=AsyncMock,
+            return_value=envs,
+        ),
+        patch(
+            "api.routers.project_envs.repo_query",
+            side_effect=_usage_dispatch(),
+        ),
+    ):
+        response = client.get("/api/project-envs")
+
+    assert response.status_code == 200
+    by_id = {item["id"]: item for item in response.json()}
+    assert by_id["project_env:v"]["draft_content"] is None
+    assert by_id["project_env:v"]["prd_content"] is None
+    assert by_id["project_env:p"]["draft_content"] == {"background": "待定草稿"}
+    assert by_id["project_env:nr"]["draft_content"] == {"background": "待复核草稿"}
+
+
 def test_delete_returns_affected_sessions_and_clears_verification_rows():
     client = _client()
     env = _env(status="needs_review")
@@ -1179,6 +1223,7 @@ def test_regenerate_mock_env_resets_fields_and_uses_mock_mode():
         tech_background="旧技术栈",
         draft_content={"background": "旧草稿"},
         verified_snapshot={"background": "旧快照"},
+        tech_cards={"items": [{"name": "Redis"}], "generated_at": "t"},
     )
     submitted = []
 
@@ -1207,6 +1252,7 @@ def test_regenerate_mock_env_resets_fields_and_uses_mock_mode():
     assert env.background == ""  # promoted fields cleared
     assert env.draft_content is None
     assert env.verified_snapshot is None
+    assert env.tech_cards is None  # 整体重写技术背景：卡片随之失效
     assert env.status == "pending"
 
 
@@ -3818,6 +3864,454 @@ def test_rewrite_prescreen_off_table_ignored_for_mock_env():
     assert env.background == "缓存层用 HyperDB 2.0，承载热点数据。后续扩展。"
 
 
+# --- PRD persistence & regenerate-from-prd endpoint tests ---
+
+
+def test_create_project_env_persists_prd_content_and_filename():
+    client = _client()
+    saved_envs: list = []
+
+    async def mock_save(self):
+        saved_envs.append(self)
+        self.id = "project_env:e_prd"
+
+    with (
+        patch("api.routers.project_envs.ProjectEnv.save", mock_save),
+        patch(
+            "api.routers.project_envs.CommandService.submit_command_job",
+            new_callable=AsyncMock,
+            return_value="cmd_123",
+        ),
+        patch("api.routers.project_envs.repo_query", side_effect=_usage_dispatch()),
+    ):
+        response = client.post(
+            "/api/project-envs",
+            json={
+                "name": "PRD 导入测试项目",
+                "background": "背景描述",
+                "tech_background": "技术描述",
+                "period_start": "2024.01",
+                "period_end": "2024.12",
+                "source_type": "real",
+                "keywords": ["PRD", "测试"],
+                "prd_content": "这是 PRD 原始文本内容",
+                "prd_filename": "prd_spec.docx",
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["prd_content"] == "这是 PRD 原始文本内容"
+    assert data["prd_filename"] == "prd_spec.docx"
+    assert len(saved_envs) >= 1
+    assert saved_envs[0].prd_content == "这是 PRD 原始文本内容"
+    assert saved_envs[0].prd_filename == "prd_spec.docx"
+
+
+def test_mock_generate_persists_prd_content_and_filename():
+    client = _client()
+    saved_envs: list = []
+
+    async def mock_save(self):
+        saved_envs.append(self)
+        self.id = "project_env:e_mock_prd"
+
+    with (
+        patch("api.routers.project_envs.ProjectEnv.save", mock_save),
+        patch(
+            "api.routers.project_envs.CommandService.submit_command_job",
+            new_callable=AsyncMock,
+            return_value="cmd_mock_123",
+        ),
+        patch("api.routers.project_envs.repo_query", side_effect=_usage_dispatch()),
+    ):
+        response = client.post(
+            "/api/project-envs/mock-generate",
+            json={
+                "name": "PRD 模拟项目",
+                "keywords": ["微服务", "Spring"],
+                "flow": "direct",
+                "prd_content": "模拟 PRD 文本",
+                "prd_filename": "prd_mock.txt",
+            },
+        )
+
+    assert response.status_code == 201, response.text
+    assert len(saved_envs) >= 1
+    assert saved_envs[0].prd_content == "模拟 PRD 文本"
+    assert saved_envs[0].prd_filename == "prd_mock.txt"
+
+
+def test_prd_parse_returns_prd_content_and_filename():
+    from open_notebook.ai.project_env_pipeline import PrdParseDraft as PipelineDraft
+
+    client = _client()
+    fake_draft = PipelineDraft(
+        name="测试项目",
+        period_start="2024.01",
+        period_end="2024.12",
+        industry="金融",
+        keywords=["交易", "网关"],
+        background="项目背景",
+        tech_background="技术栈",
+        tuning_process="调优过程",
+        problems_solutions="问题解决",
+        my_role="架构师",
+    )
+    with patch(
+        "api.routers.project_envs.parse_prd_draft",
+        new_callable=AsyncMock,
+        return_value=fake_draft,
+    ):
+        response = client.post(
+            "/api/project-envs/prd-parse",
+            data={"text": "PRD 需求原始内容"},
+        )
+
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["prd_content"] == "PRD 需求原始内容"
+    assert data["prd_filename"] is None
+
+
+def test_regenerate_from_prd_without_prd_content_returns_422():
+    client = _client()
+    env = _env(prd_content=None)
+    with patch(
+        "api.routers.project_envs.ProjectEnv.get",
+        new_callable=AsyncMock,
+        return_value=env,
+    ):
+        response = client.post("/api/project-envs/project_env:e1/regenerate-from-prd")
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["reason"] == "no_prd_content"
+
+
+def test_regenerate_from_prd_running_returns_409():
+    client = _client()
+    env = _env(
+        prd_content="PRD 需求内容",
+        status="pending",
+        verification_progress={
+            "stage": "extracting",
+            "percent": 20,
+            "updated": datetime.now().isoformat(),
+        },
+    )
+    with patch(
+        "api.routers.project_envs.ProjectEnv.get",
+        new_callable=AsyncMock,
+        return_value=env,
+    ):
+        response = client.post("/api/project-envs/project_env:e1/regenerate-from-prd")
+
+    assert response.status_code == 409
+
+
+def test_regenerate_from_prd_mock_env():
+    from open_notebook.ai.project_env_pipeline import PrdParseDraft as PipelineDraft
+
+    client = _client()
+    env = _env(
+        source_type="mock",
+        status="verified",
+        prd_content="PRD 需求内容",
+        prd_filename="spec.docx",
+        draft_content={"background": "旧草稿"},
+        tech_cards={"items": [{"name": "Redis"}], "generated_at": "t"},
+    )
+    fake_draft = PipelineDraft(
+        name="重新解析后的项目",
+        period_start="2024.01",
+        period_end="2024.12",
+        industry="电商行业",
+        keywords=["高并发", "分库分表"],
+        background="新背景",
+        tech_background="新技术",
+        tuning_process="新调优",
+        problems_solutions="新方案",
+        my_role="核心骨干",
+    )
+    submitted_payloads: list = []
+
+    async def mock_submit_cmd(namespace, name, payload):
+        submitted_payloads.append(payload)
+        return "job_regen_mock"
+
+    with (
+        patch(
+            "api.routers.project_envs.ProjectEnv.get",
+            new_callable=AsyncMock,
+            return_value=env,
+        ),
+        patch(
+            "api.project_env_service.parse_prd_draft",
+            new_callable=AsyncMock,
+            return_value=fake_draft,
+        ),
+        patch(
+            "api.routers.project_envs.CommandService.submit_command_job",
+            mock_submit_cmd,
+        ),
+        patch("api.routers.project_envs.ProjectEnv.save", new_callable=AsyncMock),
+    ):
+        response = client.post("/api/project-envs/project_env:e1/regenerate-from-prd")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["job_id"] == "job_regen_mock"
+    assert env.status == "pending"
+    assert env.draft_content is None
+    assert env.tech_cards is None  # PRD 重解析重写技术背景：卡片随之失效
+    assert env.keywords == ["高并发", "分库分表"]
+    assert env.industry == "电商行业"
+    assert len(submitted_payloads) == 1
+    assert submitted_payloads[0]["mode"] == "mock"
+    assert submitted_payloads[0]["prd_seed"]["background"] == "新背景"
+
+
+def test_regenerate_from_prd_real_env():
+    from open_notebook.ai.project_env_pipeline import PrdParseDraft as PipelineDraft
+
+    client = _client()
+    env = _env(
+        source_type="real",
+        status="verified",
+        prd_content="真实 PRD 需求内容",
+        prd_filename="real_spec.txt",
+        background="旧真实背景",
+        tech_cards={"items": [{"name": "Redis"}], "generated_at": "t"},
+    )
+    fake_draft = PipelineDraft(
+        name="真实系统",
+        period_start="2024.03",
+        period_end="2024.11",
+        industry="金融科技",
+        keywords=["清结算", "容灾"],
+        background="最新提炼的真实背景",
+        tech_background="最新技术架构",
+        tuning_process="最新性能调优",
+        problems_solutions="最新遇到问题与解决方案",
+        my_role="项目技术负责人",
+    )
+    submitted_payloads: list = []
+
+    async def mock_submit_cmd(namespace, name, payload):
+        submitted_payloads.append(payload)
+        return "job_regen_real"
+
+    with (
+        patch(
+            "api.routers.project_envs.ProjectEnv.get",
+            new_callable=AsyncMock,
+            return_value=env,
+        ),
+        patch(
+            "api.project_env_service.parse_prd_draft",
+            new_callable=AsyncMock,
+            return_value=fake_draft,
+        ),
+        patch(
+            "api.routers.project_envs.CommandService.submit_command_job",
+            mock_submit_cmd,
+        ),
+        patch("api.routers.project_envs.ProjectEnv.save", new_callable=AsyncMock),
+    ):
+        response = client.post("/api/project-envs/project_env:e1/regenerate-from-prd")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["job_id"] == "job_regen_real"
+    assert env.status == "pending"
+    assert env.background == "最新提炼的真实背景"
+    assert env.tech_background == "最新技术架构"
+    assert env.tuning_process == "最新性能调优"
+    assert env.problems_solutions == "最新遇到问题与解决方案"
+    assert env.my_role == "项目技术负责人"
+    assert env.tech_cards is None  # real 分支同样：技术背景重写后卡片失效
+    assert env.keywords == ["清结算", "容灾"]
+    assert len(submitted_payloads) == 1
+    assert submitted_payloads[0]["mode"] == "material"
+
+
+# --- generic_background, generic_closing, generic_dual API endpoints ---
+
+
+def test_generate_generic_background_and_closing_endpoints():
+    client = _client()
+    env = _env(status="verified")
+    with (
+        patch(
+            "api.routers.project_envs.ProjectEnv.get",
+            new_callable=AsyncMock,
+            return_value=env,
+        ),
+        patch("api.routers.project_envs.repo_query", side_effect=_usage_dispatch()),
+        patch(
+            "api.routers.project_envs.render_generic_background",
+            new_callable=AsyncMock,
+            return_value="通用背景开头内容",
+        ) as mock_bg,
+        patch(
+            "api.routers.project_envs.render_generic_closing",
+            new_callable=AsyncMock,
+            return_value="通用结尾反思内容",
+        ) as mock_cl,
+    ):
+        res_bg = client.post(
+            "/api/project-envs/project_env:e1/generic-background/generate"
+        )
+        assert res_bg.status_code == 200
+        assert res_bg.json()["generic_background"] == "通用背景开头内容"
+        mock_bg.assert_awaited_once()
+
+        res_cl = client.post(
+            "/api/project-envs/project_env:e1/generic-closing/generate"
+        )
+        assert res_cl.status_code == 200
+        assert res_cl.json()["generic_closing"] == "通用结尾反思内容"
+        mock_cl.assert_awaited_once()
+
+        res_dual = client.post("/api/project-envs/project_env:e1/generic-dual/generate")
+        assert res_dual.status_code == 200
+        assert res_dual.json()["generic_background"] == "通用背景开头内容"
+        assert res_dual.json()["generic_closing"] == "通用结尾反思内容"
+
+
+def test_put_generic_background_and_closing_never_retriggers():
+    client = _client()
+    env = _env(status="verified")
+    with (
+        patch(
+            "api.routers.project_envs.ProjectEnv.get",
+            new_callable=AsyncMock,
+            return_value=env,
+        ),
+        patch("api.routers.project_envs.ProjectEnv.save", new_callable=AsyncMock),
+        patch(
+            "api.routers.project_envs.CommandService.submit_command_job"
+        ) as mock_submit,
+        patch("api.routers.project_envs.repo_query", side_effect=_usage_dispatch()),
+    ):
+        response = client.put(
+            "/api/project-envs/project_env:e1",
+            json={
+                "generic_background": "背景段落。",
+                "generic_closing": "结尾段落。",
+            },
+        )
+    assert response.status_code == 200
+    assert response.json()["generic_background"] == "背景段落。"
+    assert response.json()["generic_closing"] == "结尾段落。"
+    assert response.json()["status"] == "verified"
+    mock_submit.assert_not_awaited()
+
+
+# --- regenerate-tuning (structure rewrite, no PRD needed) ---
+
+
+def test_regenerate_tuning_without_text_returns_422():
+    client = _client()
+    env = _env(tuning_process=None)
+    with patch(
+        "api.routers.project_envs.ProjectEnv.get",
+        new_callable=AsyncMock,
+        return_value=env,
+    ):
+        response = client.post("/api/project-envs/project_env:e1/regenerate-tuning")
+
+    assert response.status_code == 422
+    assert response.json()["detail"]["reason"] == "no_tuning_text"
+
+
+def test_regenerate_tuning_real_env_rewrites_and_resubmits():
+    client = _client()
+    env = _env(
+        source_type="real",
+        status="verified",
+        tuning_process="旧的散文式调优过程",
+        verified_snapshot={"tuning_process": "旧的散文式调优过程"},
+    )
+    rewritten = "系统上线后开展调优。其一，调整参数；其二，优化链路。复测显示，P99由9秒降至2.1秒。"
+    submitted_payloads: list = []
+
+    async def mock_submit_cmd(namespace, name, payload):
+        submitted_payloads.append(payload)
+        return "job_tuning_real"
+
+    with (
+        patch(
+            "api.routers.project_envs.ProjectEnv.get",
+            new_callable=AsyncMock,
+            return_value=env,
+        ),
+        patch(
+            "api.project_env_service.render_tuning_rewrite",
+            new_callable=AsyncMock,
+            return_value=rewritten,
+        ),
+        patch(
+            "api.routers.project_envs.CommandService.submit_command_job",
+            mock_submit_cmd,
+        ),
+        patch("api.routers.project_envs.ProjectEnv.save", new_callable=AsyncMock),
+    ):
+        response = client.post("/api/project-envs/project_env:e1/regenerate-tuning")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["job_id"] == "job_tuning_real"
+    assert env.tuning_process == rewritten
+    assert env.status == "pending"
+    assert env.verified_snapshot is None
+    assert len(submitted_payloads) == 1
+    assert submitted_payloads[0]["mode"] == "material"
+    assert (env.ai_assisted or {}).get("tuning_regenerated_at")
+
+
+def test_regenerate_tuning_mock_env_writes_into_draft_candidate():
+    client = _client()
+    env = _env(
+        source_type="mock",
+        status="verified",
+        tuning_process="已提升到主字段的旧调优",
+        draft_content={"tuning_process": "草稿中的旧调优", "background": "草稿背景"},
+    )
+    rewritten = "调优重写后的结构化文本。其一…其二…复测显示，吞吐由X提升至Y。"
+    submitted_payloads: list = []
+
+    async def mock_submit_cmd(namespace, name, payload):
+        submitted_payloads.append(payload)
+        return "job_tuning_mock"
+
+    with (
+        patch(
+            "api.routers.project_envs.ProjectEnv.get",
+            new_callable=AsyncMock,
+            return_value=env,
+        ),
+        patch(
+            "api.project_env_service.render_tuning_rewrite",
+            new_callable=AsyncMock,
+            return_value=rewritten,
+        ),
+        patch(
+            "api.routers.project_envs.CommandService.submit_command_job",
+            mock_submit_cmd,
+        ),
+        patch("api.routers.project_envs.ProjectEnv.save", new_callable=AsyncMock),
+    ):
+        response = client.post("/api/project-envs/project_env:e1/regenerate-tuning")
+
+    assert response.status_code == 200, response.text
+    # The mock run holds the candidate in draft_content, so the rewrite must
+    # land there (promote_draft carries it back after verification).
+    assert env.draft_content is not None
+    assert env.draft_content["tuning_process"] == rewritten
+    assert env.tuning_process == "已提升到主字段的旧调优"
+    assert env.status == "pending"
+    assert len(submitted_payloads) == 1
+    assert submitted_payloads[0]["mode"] == "mock"
+
+
 def test_rewrite_accepts_text_at_4000_char_boundary():
     client = _client()
     env, run = _needs_review_run_setup()
@@ -4099,3 +4593,58 @@ def test_put_generic_paragraph_write_never_touches_live_progress():
     assert "verification_progress" not in payload
     assert payload["status"] == "verified"
     mock_submit.assert_not_awaited()
+
+
+def test_get_env_returns_creation_draft_only_for_creation_pending():
+    """详情端点只在 creation_pending 时携带 creation_draft（续作引导数已确认框）。"""
+    client = _client()
+
+    draft = {
+        "boxes": {
+            "background": {"text": "已确认背景", "confirmed_at": "2026-10-22T00:00:00Z"}
+        },
+        "my_role": "",
+        "regen_rounds": 0,
+    }
+    creating = _env(
+        status="creation_pending",
+        background="",
+        tech_background="",
+        creation_draft=draft,
+    )
+    with (
+        patch(
+            "api.routers.project_envs.ProjectEnv.get",
+            new_callable=AsyncMock,
+            return_value=creating,
+        ),
+        patch(
+            "api.routers.project_envs._session_usage_by_project_env",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+    ):
+        response = client.get("/api/project-envs/project_env:e1")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["creation_draft"] == draft
+
+    # 非 creation_pending：不带（列表/普通详情不需要素材流数据）
+    verified = _env()
+    with (
+        patch(
+            "api.routers.project_envs.ProjectEnv.get",
+            new_callable=AsyncMock,
+            return_value=verified,
+        ),
+        patch(
+            "api.routers.project_envs._session_usage_by_project_env",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+    ):
+        response_verified = client.get("/api/project-envs/project_env:e1")
+
+    assert response_verified.status_code == 200
+    assert response_verified.json()["creation_draft"] is None

@@ -56,6 +56,8 @@ export const QUERY_KEYS = {
     ['project-envs', 'detail', id, 'verification'] as const,
   projectEnvMaterials: (id: string) =>
     ['project-envs', 'detail', id, 'materials'] as const,
+  projectEnvCreation: (id: string) =>
+    ['project-envs', 'detail', id, 'creation'] as const,
   essayMarksLibrary: (viewId: string) =>
     ['ruankao-essay-marks', 'library', viewId] as const,
   essayMarkStatus: (sourceId: string) =>

@@ -466,6 +466,32 @@ const NEW_KEYS = [
   'usage.typeSourceChat',
   'usage.typeTransformation',
   'usage.vsPrevPeriod',
+  'projectEnvs.genericBackgroundGenerateFailed',
+  'projectEnvs.genericClosingGenerateFailed',
+  'projectEnvs.genericDualGenerateFailed',
+  'projectEnvs.dualGeneric.description',
+  'projectEnvs.dualGeneric.generateDualBtn',
+  'projectEnvs.dualGeneric.generatingBackground',
+  'projectEnvs.dualGeneric.generatingClosing',
+  'projectEnvs.dualGeneric.generatingDual',
+  'projectEnvs.dualGeneric.backgroundCardTitle',
+  'projectEnvs.dualGeneric.closingCardTitle',
+  'projectEnvs.dualGeneric.charCountWithTarget',
+  'projectEnvs.dualGeneric.regenBackground',
+  'projectEnvs.dualGeneric.regenClosing',
+  'projectEnvs.dualGeneric.backgroundPlaceholder',
+  'projectEnvs.dualGeneric.closingPlaceholder',
+  'projectEnvs.dualGeneric.copy',
+  'projectEnvs.dualGeneric.copied',
+  'projectEnvs.dualGeneric.copyBackground',
+  'projectEnvs.dualGeneric.copyClosing',
+  'projectEnvs.dualGeneric.regen',
+  'projectEnvs.dualGeneric.edit',
+  'projectEnvs.dualGeneric.emptySlotHint',
+  'projectEnvs.dualGeneric.upgradeNotice',
+  'projectEnvs.dualGeneric.upgradeToDualBtn',
+  'projectEnvs.dualGeneric.upgradeSuccess',
+  'projectEnvs.dualGeneric.upgradeFailed',
 ]
 
 const getLeafStrings = (
@@ -1103,11 +1129,13 @@ describe('New i18n keys (2026-10 context topic view / compress)', () => {
 // Pinned inventory of the i18n keys added by the 2026-10-07 project-env
 // materials-selection changeset (candidate step, material/route picker tabs,
 // generation progress, list badges). The replaced `projectEnvs.generateAndVerify`
-// key is intentionally absent. Same guarding contract as the blocks above.
+// key is intentionally absent. The retired `projectEnvs.skipMaterials` key
+// (2026-10-20 creation-mode changeset: the mock step-2 secondary button now
+// reuses projectEnvs.createAndVerify) is likewise absent. Same guarding
+// contract as the blocks above.
 const MATERIAL_KEYS = [
   'projectEnvs.stepMaterials',
   'projectEnvs.generateMaterials',
-  'projectEnvs.skipMaterials',
   'projectEnvs.materialStepTitle',
   'projectEnvs.materialStepDesc',
   'projectEnvs.tabMaterials',
@@ -1664,6 +1692,113 @@ const REVERIFY_ENV_KEYS = [
   'projectEnvs.reverifyStarted',
 ]
 
+const REGENERATE_FROM_PRD_KEYS = [
+  'projectEnvs.regenerateFromPrd',
+  'projectEnvs.regenerateFromPrdTitle',
+  'projectEnvs.regenerateFromPrdDesc',
+  'projectEnvs.regenerateFromPrdStarted',
+  'projectEnvs.regenerateFromPrdNoPrd',
+  'projectEnvs.regenerateTuning',
+  'projectEnvs.regenerateTuningTitle',
+  'projectEnvs.regenerateTuningDesc',
+  'projectEnvs.regenerateTuningStarted',
+]
+
+// Pinned inventory of the i18n keys added by the 2026-10-20 project-env
+// creation-mode (生成素材) changeset: wizard creation step + list/detail
+// creation_pending badges + the five-box editor (box titles, generate/save/
+// regenerate/polish/sync actions, final page) + reason-mapped error copies +
+// the PRD-import panel strings that used to be hardcoded Chinese. Same
+// guarding contract as the blocks above; the interpolated keys
+// (creation.charCount / creation.cardsSelectedCount) must keep their
+// {{count}} placeholder in every locale (Placeholder Parity).
+const CREATION_MODE_KEYS = [
+  'projectEnvs.stepCreation',
+  'projectEnvs.statusCreationPending',
+  'projectEnvs.prdImport.inputSwitchHint',
+  'projectEnvs.prdImport.fileDropHint',
+  'projectEnvs.prdImport.fileReady',
+  'projectEnvs.prdImport.fileReplace',
+  'projectEnvs.prdImport.charCount',
+  'projectEnvs.prdImport.parsingDetail',
+  'projectEnvs.prdImport.previewHint',
+  'projectEnvs.prdImport.sectionBasics',
+  'projectEnvs.prdImport.periodInferredHint',
+  'projectEnvs.prdImport.sectionNarrative',
+  'projectEnvs.prdImport.sectionRole',
+  'projectEnvs.creation.stepTitle',
+  'projectEnvs.creation.stepDesc',
+  'projectEnvs.creation.boxBackground',
+  'projectEnvs.creation.boxTechStack',
+  'projectEnvs.creation.boxTuning',
+  'projectEnvs.creation.boxProblems',
+  'projectEnvs.creation.boxGeneric',
+  'projectEnvs.creation.generate',
+  'projectEnvs.creation.generateHint',
+  'projectEnvs.creation.techEmptyHint',
+  'projectEnvs.creation.regenerate',
+  'projectEnvs.creation.polish',
+  'projectEnvs.creation.syncParagraph',
+  'projectEnvs.creation.save',
+  'projectEnvs.creation.revisit',
+  'projectEnvs.creation.jumpTo',
+  'projectEnvs.creation.confirmedBadge',
+  'projectEnvs.creation.waitingHint',
+  'projectEnvs.creation.myRoleLabel',
+  'projectEnvs.creation.cardsSelectedCount',
+  'projectEnvs.creation.newCardBadge',
+  'projectEnvs.creation.finalTitle',
+  'projectEnvs.creation.finalDesc',
+  'projectEnvs.creation.finalize',
+  'projectEnvs.creation.backToList',
+  'projectEnvs.creation.errorTimeout',
+  'projectEnvs.creation.errorModelError',
+  'projectEnvs.creation.errorNotInCreation',
+  'projectEnvs.creation.errorNoKeywords',
+  'projectEnvs.creation.errorNoPrdSeed',
+  'projectEnvs.creation.errorNoSourceText',
+  'projectEnvs.creation.errorNoMaterial',
+  'projectEnvs.creation.errorRoundsExceeded',
+  'projectEnvs.creation.errorNoSelected',
+  'projectEnvs.creation.errorEmptyParagraph',
+  'projectEnvs.creation.errorEmptyText',
+  'projectEnvs.creation.errorTextTooLong',
+  'projectEnvs.creation.errorBoxesIncomplete',
+  'projectEnvs.creation.errorNoCards',
+  'projectEnvs.creation.errorFailed',
+]
+
+// Pinned inventory of the i18n keys added by the 2026-10-21 PRD recognition
+// model selector changeset (sentinel dropdown + hint + reason-mapped failure
+// copy). The creation.prompt* / creation.errorPromptTooLong keys of the same
+// changeset are pinned by the exact-key-set test in index.test.ts
+// (CREATION_KEYS) and intentionally not repeated here.
+const PRD_MODEL_KEYS = [
+  'projectEnvs.prdImport.modelLabel',
+  'projectEnvs.prdImport.modelDefault',
+  'projectEnvs.prdImport.modelHint',
+  'projectEnvs.prdImport.parseModelNotConfigured',
+]
+
+// Pinned inventory of the i18n keys added by the 2026-10-22 PRD import
+// auxiliary-prompt changeset (textarea label/placeholder/hint + the
+// prompt_too_long reason-mapped failure copy). Same guarding contract as the
+// blocks above.
+const CREATION_RESUME_KEYS = [
+  'projectEnvs.creationResumeTitle',
+  'projectEnvs.creationResumeDesc',
+  'projectEnvs.creationResumeButton',
+]
+
+const ESSAY_ENV_BADGE_KEYS = ['ruankao.questionBank.essayGen.envNotVerified']
+
+const PRD_AUX_PROMPT_KEYS = [
+  'projectEnvs.prdImport.prdAuxPromptLabel',
+  'projectEnvs.prdImport.prdAuxPromptPlaceholder',
+  'projectEnvs.prdImport.prdAuxPromptHint',
+  'projectEnvs.prdImport.parsePromptTooLong',
+]
+
 describe.each([
   ['2026-10 project-env suggest panel', SUGGEST_KEYS],
   ['2026-10 project-env generic paragraph', GENERIC_PARAGRAPH_KEYS],
@@ -1687,6 +1822,12 @@ describe.each([
   ['2026-10-13 saved context combos', CONTEXT_COMBO_KEYS],
   ['2026-10-13 question bank sections', QBANK_SECTION_KEYS],
   ['2026-10-16 project-env single reverify', REVERIFY_ENV_KEYS],
+  ['2026-10-19 project-env regenerate from PRD', REGENERATE_FROM_PRD_KEYS],
+  ['2026-10-20 project-env creation mode', CREATION_MODE_KEYS],
+  ['2026-10-21 PRD recognition model selector', PRD_MODEL_KEYS],
+  ['2026-10-22 PRD import auxiliary prompt', PRD_AUX_PROMPT_KEYS],
+  ['2026-10-22 creation resume banner', CREATION_RESUME_KEYS],
+  ['2026-10-23 essay env badge', ESSAY_ENV_BADGE_KEYS],
 ])('New i18n keys (%s)', (_label, KEYS) => {
   it('every new key exists as a non-empty string in en-US', () => {
     const enLeaves = getLeafStrings(enUS)

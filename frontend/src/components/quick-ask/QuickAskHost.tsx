@@ -34,6 +34,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
+import { QuickAskLauncher } from '@/components/quick-ask/QuickAskLauncher'
 import { agentsApi } from '@/lib/api/agents'
 import {
   quickChatStream,
@@ -44,6 +45,7 @@ import { modelsApi } from '@/lib/api/models'
 import { MODEL_QUERY_KEYS } from '@/lib/hooks/use-models'
 import { useElementPicker } from '@/lib/hooks/use-element-picker'
 import { useTranslation } from '@/lib/hooks/use-translation'
+import { subscribeQuickAskContext } from '@/lib/quick-ask/context-inject'
 import {
   computeStreamMetrics,
   formatStreamElapsed,
@@ -60,7 +62,7 @@ const MAX_BLOCKS = 12
 const MODEL_DEFAULT = 'default'
 const AGENT_NONE = 'none'
 // 指标标签复用题库工作台的通用流式文案（当前/峰值/已用时/已输出）
-const STREAM_KEY = 'ruankao.questionBank.workbench.stream'
+const STREAM_KEY = 'common.llmStream'
 // 全字面量映射：locale 未用键检测靠源码文本扫描，模板串会漏报（see index.test.ts）
 const ERROR_KEY_BY_REASON: Record<string, string> = {
   no_message: 'quickAsk.error.no_message',
@@ -157,6 +159,38 @@ export function QuickAskHost() {
   useEffect(() => {
     if (!open) setPicking(false)
   }, [open])
+
+  // ── 显式注入通道（问一问，ADR-022）──────────────────────────────────
+  // blocksRef 让订阅回调读到最新上下文（订阅只挂一次）；手动同步一次避免
+  // 同 tick 连续 push 读到旧值。ref 写入无副作用，不触 StrictMode 写盘问题。
+  const blocksRef = useRef<PickedBlock[]>([])
+  useEffect(() => {
+    blocksRef.current = blocks
+  }, [blocks])
+  useEffect(() => {
+    return subscribeQuickAskContext((block) => {
+      const prev = blocksRef.current
+      if (prev.some((b) => b.label === block.label && b.text === block.text)) {
+        toast.info(t('quickAsk.alreadyAdded'))
+        return
+      }
+      if (prev.length >= MAX_BLOCKS) {
+        toast.warning(t('quickAsk.pickLimit', { count: MAX_BLOCKS }))
+        return
+      }
+      const next = [
+        ...prev,
+        {
+          id: `injected:${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          label: block.label,
+          text: block.text,
+        },
+      ]
+      blocksRef.current = next
+      setBlocks(next)
+      setOpen(true)
+    })
+  }, [t])
 
   // ── 发送 / 流式 ─────────────────────────────────────────────────────
   useEffect(() => {
@@ -270,16 +304,7 @@ export function QuickAskHost() {
   if (!open) {
     return (
       <div ref={hostRef}>
-        <Button
-          size="icon"
-          className="fixed bottom-6 right-6 z-40 h-11 w-11 rounded-full shadow-lg"
-          onClick={() => setOpen(true)}
-          aria-label={t('quickAsk.launcherAria')}
-          title={t('quickAsk.launcherAria')}
-          data-testid="quick-ask-launcher"
-        >
-          <MessageSquareText className="h-5 w-5" />
-        </Button>
+        <QuickAskLauncher onOpen={() => setOpen(true)} />
       </div>
     )
   }

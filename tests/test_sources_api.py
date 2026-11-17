@@ -503,6 +503,39 @@ class TestTitleSortUsesAlias:
         assert response.status_code == 400
 
 
+class TestUnattachedFilter:
+    """unattached=true 只看未挂任何笔记本的来源（游离来源）。"""
+
+    @pytest.mark.asyncio
+    @patch("api.routers.sources.repo_query", new_callable=AsyncMock)
+    async def test_unattached_adds_reference_subquery(self, mock_query, client):
+        mock_query.return_value = []
+
+        response = client.get("/api/sources?unattached=true")
+
+        assert response.status_code == 200
+        queries = [call[0][0] for call in mock_query.call_args_list]
+        assert any(
+            "NOT IN (SELECT VALUE in FROM reference WHERE out != NONE)" in q
+            for q in queries
+        )
+
+    @pytest.mark.asyncio
+    @patch("api.routers.sources.repo_query", new_callable=AsyncMock)
+    async def test_unattached_off_by_default(self, mock_query, client):
+        mock_query.return_value = []
+
+        client.get("/api/sources")
+
+        queries = [call[0][0] for call in mock_query.call_args_list]
+        assert not any("FROM reference" in q for q in queries)
+
+    @pytest.mark.asyncio
+    async def test_notebook_id_and_unattached_are_mutually_exclusive(self, client):
+        response = client.get("/api/sources?notebook_id=notebook:1&unattached=true")
+        assert response.status_code == 400
+
+
 class TestEmbeddingStatusBackfillFallback:
     """Sources marked completed by an early backfill (migration 27 without
     counters) must not surface '0 chunks embedded' - the status endpoint

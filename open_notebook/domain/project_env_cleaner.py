@@ -80,18 +80,18 @@ _DICT_CONTAINERS = ("draft_content", "verified_snapshot")
 # --- pattern rules: numeric pattern AND category context word must co-occur
 # --- within one sentence for the sentence to be banned. All precompiled.
 
-# 人员: numeral (Arabic or Chinese) + 人, NOT followed by 均/月/工 (protects
+# 人员: numeral (Arabic or Chinese) or blanks + 人, NOT followed by 均/月/工 (protects
 # 「40人月」「人均」); 「N名」 must be followed by a role word (protects 「第一名」).
 _PERSON_COUNT_RE = re.compile(
-    r"(?:\d{1,7}(?:,\d{3})*(?:\.\d+)?|[一二两三四五六七八九十百]{1,4})"
+    r"(?:\d{1,7}(?:,\d{3})*(?:\.\d+)?|[一二两三四五六七八九十百]{1,4}|_{2,})"
     r"\s*(?:万多?|[十百]?余|多)?\s*人(?![均月工])"
     r"|\d{1,4}\s*名(?=工程师|架构师|开发|测试|运维|成员|专家|经理|负责人|设计|产品)"
 )
-_PERSON_CONTEXT_RE = re.compile(r"团队|人员|员工|成员|岗位|人手|人力|编制|队伍")
+_PERSON_CONTEXT_RE = re.compile(r"团队|人员|员工|成员|岗位|人手|人力|编制|队伍|研发")
 
 # 资金: an amount needs a 元/块钱 anchor (or ￥/¥) — 「千万级请求」 is safe.
 _FUNDS_AMOUNT_RE = re.compile(
-    r"(?:\d[\d,]*(?:\.\d+)?|[一二两三四五六七八九十百千]{1,6})"
+    r"(?:\d[\d,]*(?:\.\d+)?|[一二两三四五六七八九十百千]{1,6}|_{2,})"
     r"\s*(?:万多?|亿|千万|百万)?\s*(?:余|多)?(?:元|块钱)"
     r"|[￥¥]\s*[\d,]+(?:\.\d+)?"
 )

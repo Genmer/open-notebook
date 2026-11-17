@@ -1,0 +1,2 @@
+REMOVE FIELD creation_draft ON TABLE project_env;
+REMOVE FIELD tech_cards ON TABLE project_env;

@@ -948,3 +948,58 @@
     animation: none;
   }
 }
+
+/* ── 论文工作台分段卡（feature 作用域，不进全局 token；ADR-011） ── */
+.essay-sec-abstract {
+  --sec: #3b82f6;
+}
+.essay-sec-background {
+  --sec: #0d9488;
+}
+.essay-sec-q2 {
+  --sec: #7c3aed;
+}
+.essay-sec-arg1 {
+  --sec: #d97706;
+}
+.essay-sec-arg2 {
+  --sec: #ea580c;
+}
+.essay-sec-arg3 {
+  --sec: #e11d48;
+}
+.essay-sec-arg4 {
+  --sec: #9f1239;
+}
+.essay-sec-closing {
+  --sec: #16a34a;
+}
+
+.essay-section-card {
+  border-left: 3px solid color-mix(in oklab, var(--sec) 45%, transparent);
+  background: color-mix(in oklab, var(--sec) 4%, transparent);
+}
+
+.essay-section-card:hover {
+  background: color-mix(in oklab, var(--sec) 7%, transparent);
+}
+
+@keyframes essay-flash {
+  0%,
+  100% {
+    background: color-mix(in oklab, var(--sec) 4%, transparent);
+  }
+  40% {
+    background: color-mix(in oklab, var(--sec) 22%, transparent);
+  }
+}
+
+.essay-flash {
+  animation: essay-flash 0.8s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .essay-flash {
+    animation: none;
+  }
+}

@@ -1,6 +1,7 @@
 'use client'
 
 import dynamic from 'next/dynamic'
+import { useRouter } from 'next/navigation'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { MarkdownRenderer } from '@/components/ui/markdown-renderer'
@@ -64,6 +65,7 @@ import {
   MessageSquare,
   Loader2,
   FileText,
+  NotebookPen,
   RotateCcw,
 } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
@@ -128,6 +130,7 @@ function SourceDetailContentInner({
   citeQuote
 }: SourceDetailContentProps) {
   const { t, language } = useTranslation()
+  const router = useRouter()
   const queryClient = useQueryClient()
   const [insights, setInsights] = useState<SourceInsightResponse[]>([])
   const [transformations, setTransformations] = useState<Transformation[]>([])
@@ -543,6 +546,23 @@ function SourceDetailContentInner({
               <Button variant="outline" size="sm" onClick={onChatClick}>
                 <MessageSquare className="h-4 w-4 mr-2" />
                 {t('chat.chatWith', { name: t('navigation.sources') })}
+              </Button>
+            )}
+
+            {/* 论文工作台入口：规则引擎识别出的软考论文 */}
+            {source.is_essay && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  router.push(
+                    `/ruankao?tab=essay&read=${encodeURIComponent(source.id)}`,
+                  )
+                }
+                data-testid="source-detail-open-essay"
+              >
+                <NotebookPen className="h-4 w-4 mr-2" />
+                {t('sources.openEssayWorkbench')}
               </Button>
             )}
 

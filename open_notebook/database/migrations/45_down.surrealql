@@ -1,0 +1,2 @@
+REMOVE EVENT IF EXISTS ruankao_essay_structure_cleanup ON TABLE source;
+REMOVE TABLE IF EXISTS ruankao_essay_structure;

@@ -9,6 +9,7 @@ from typing import Any, Dict, List
 
 import httpx
 import pytest
+from loguru import logger
 
 from open_notebook.utils import web_search as ws
 
@@ -22,6 +23,13 @@ DDG_HTML = """
   <a rel="nofollow" class="result__a" href="https://sample.org/page">Second result</a>
   <a class="result__snippet">Second snippet</a>
 </div>
+</body></html>
+"""
+
+BING_HTML = """
+<html><body>
+<li class="b_algo"><h2><a href="https://learn.microsoft.com/dotnet">C# <b>12</b> release notes</a></h2><div class="b_caption"><p>Released in <span>November 2023</span>.</p></div></li>
+<li class="b_algo"><h2><a href="/ck/a?u=a1aHR0cHM6Ly9kZXZibG9ncy5leGFtcGxlL25leHQ">Second result</a></h2><div><p>Second snippet</p></div></li>
 </body></html>
 """
 
@@ -189,6 +197,66 @@ async def test_tavily_empty_falls_back_to_duckduckgo(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_bing_normal_results():
+    _FakeAsyncClient.handler = lambda method, url, kwargs: _FakeResponse(text=BING_HTML)
+    results = await ws.web_search("c# 12 GA")
+    assert len(results) == 2
+    assert results[0]["url"] == "https://learn.microsoft.com/dotnet"
+    assert results[0]["title"] == "C# 12 release notes"
+    assert results[0]["snippet"] == "Released in November 2023."
+    # /ck/a wrapped link is base64-unwrapped, tags are stripped
+    assert results[1]["url"] == "https://devblogs.example/next"
+    assert results[1]["snippet"] == "Second snippet"
+
+
+@pytest.mark.asyncio
+async def test_bing_timeout_returns_empty(monkeypatch):
+    async def raise_timeout(*args: Any, **kwargs: Any) -> Any:
+        raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr(_FakeAsyncClient, "get", raise_timeout)
+    assert await ws.search_bing("anything") == []
+
+
+@pytest.mark.asyncio
+async def test_tavily_empty_falls_back_to_bing_before_duckduckgo(monkeypatch):
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-test")
+
+    def handler(method: str, url: str, kwargs: Dict[str, Any]) -> Any:
+        if "tavily" in url:
+            return _FakeResponse(payload={"results": []})
+        if "bing" in url:
+            return _FakeResponse(text=BING_HTML)
+        return _FakeResponse(text=DDG_HTML)
+
+    _FakeAsyncClient.handler = handler
+    results = await ws.web_search("q")
+    assert len(results) == 2
+    assert results[0]["url"] == "https://learn.microsoft.com/dotnet"
+    # Bing answers before DuckDuckGo is ever tried
+    get_calls = [call for call in _FakeAsyncClient.calls if "GET" in call]
+    assert any("bing" in call for call in get_calls)
+    assert not any("duckduckgo" in call for call in get_calls)
+
+
+@pytest.mark.asyncio
+async def test_all_channels_empty_logs_summary():
+    def handler(method: str, url: str, kwargs: Dict[str, Any]) -> Any:
+        return _FakeResponse(text="<html><body>unexpected</body></html>")
+
+    _FakeAsyncClient.handler = handler
+    # loguru does not propagate to stdlib logging, so caplog sees nothing;
+    # attach a list sink directly
+    logs: list = []
+    sink_id = logger.add(lambda message: logs.append(str(message)), level="WARNING")
+    try:
+        assert await ws.web_search("q") == []
+    finally:
+        logger.remove(sink_id)
+    assert any("联网搜索全部通道不可用" in line for line in logs)
+
+
+@pytest.mark.asyncio
 async def test_concurrent_calls_all_succeed():
     _FakeAsyncClient.handler = lambda method, url, kwargs: _FakeResponse(text=DDG_HTML)
     results = await asyncio.gather(*[ws.web_search(f"query {i}") for i in range(12)])
@@ -211,18 +279,18 @@ def test_snippets_text_flattens_and_caps():
     assert len(ws.snippets_text(results, max_chars=8)) <= 8
 
 
-# --- parameter contract: 8s timeout, concurrency cap 5 ---
+# --- parameter contract: 5s timeout, concurrency cap 5 ---
 
 
 @pytest.mark.asyncio
-async def test_should_use_eight_second_timeout_for_every_http_call():
-    _FakeAsyncClient.handler = lambda method, url, kwargs: _FakeResponse(text=DDG_HTML)
+async def test_should_use_five_second_timeout_for_every_http_call():
+    _FakeAsyncClient.handler = lambda method, url, kwargs: _FakeResponse(text=BING_HTML)
     await ws.web_search("python 3.13 GA")
 
-    assert ws.SEARCH_TIMEOUT_SECONDS == 8
+    assert ws.SEARCH_TIMEOUT_SECONDS == 5
     assert _FakeAsyncClient.client_kwargs, "no http call was made"
     for kwargs in _FakeAsyncClient.client_kwargs:
-        assert kwargs.get("timeout") == 8
+        assert kwargs.get("timeout") == 5
 
 
 @pytest.mark.asyncio

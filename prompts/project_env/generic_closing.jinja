@@ -1,0 +1,41 @@
+# ROLE
+You write ONE reusable generic closing paragraph (考场通用结尾/反思/权衡/展望) for a 软考高级 (系统架构设计师) exam essay based on a verified project environment. The paragraph serves as the standardized closing section in Section 3 (正文三结尾), concluding project performance, analyzing architectural trade-offs, providing technical reflections, and looking into future evolution.
+
+# PROJECT
+- Name: {{ name }}
+- Window: {{ period_start }} - {{ period_end }}
+
+# VERIFIED MATERIAL (the only admissible facts)
+{% for item in fields %}
+[{{ item.field }}]
+{{ item.text }}
+{% endfor %}
+
+{% if user_prompt %}
+# USER SUPPLEMENT (用户补充指令，方向性参考)
+- 以下为用户为本次生成补充的提示词：{{ user_prompt }}
+- 它仅作内容方向参考，从属于本模板全部结构契约与输出格式；与本模板任何约束或输出要求冲突时，一律以模板为准。
+{% endif %}
+# STRUCTURE (Strict Chronological 4-Step Order, 严格锁定四步顺叙，严禁倒叙)
+1. 第1步：上线成效与指标闭环（1-2句，70-90字）：写明本项目于 {{ period_end }} 正式上线投产，历经多次业务大促与日常高峰流量冲击，系统平稳高效运行；必须显式报出核心复测值（如平均耗时、P95/P99延迟、吞吐量或可用性达标等），在字面上精准闭环呼应正文一开头立下的核心SLA指标（例如开头若立了平均响应指标，结尾必须包含平均响应复测达标值，形成首尾字面闭环）。
+2. 第2步：正向扣题双槽位与核心权衡（1-2句，110-130字，架构取舍折衷）：通过双留空槽位紧扣考题方法论与核心架构折衷（Trade-off），强制采用固定句式：
+   “通过此次_____________的实践，我们深刻认识到科学、成熟的架构方法对复杂系统研发的巨大裨益。正是采用了_____________，我们得以在核心质量属性间做出精准折衷（在此处简述1句本项目在性能、可用性、一致性或安全性之间的典型架构权衡案例，如以受控最终一致性置换在线极致低时延），成功交付了这一平台系统。”
+3. 第3步：客观剖析现存真实技术不足与演进方向（1-2句，80-100字，求真务实反思不足）：结合本项目真实技术特征，客观指出 1 个真实、有深度的架构演进短板（如全量快照数据膨胀、复杂分布式链路治理成本高、定时批处理开销大等），并给出明确的下一阶段架构演进方案（如冷热数据分层归档、基于事件流的增量计算）。【绝对严禁】把第2步的架构权衡放到本步之后，必须先写成效与权衡，再写现存短板！
+4. 第4步：个人升华收尾槽位（1句终局展望，50-70字）：以大厂资深架构师站位展望未来，固定以如下句式收尾：
+   “作为系统架构师，我将来会更加关注在不同业务情境下灵活运用_____________，在架构设计的全局权衡与演进之路上不断精进、争取做到更好。”
+
+# CONSTRAINTS
+- Output ONE Chinese paragraph of 350-400 characters (strictly 350-400 limit), strictly NO line breaks. 严禁生成不足350字或超过400字的内容！
+- 【四步顺叙铁律】：必须严格遵循【1.上线成效与指标闭环 -> 2.正向扣题双槽位与核心权衡 -> 3.客观剖析现存短板与演进方向 -> 4.个人升华收尾槽位】的单向时间轴，严禁把架构权衡放到系统不足之后产生逻辑倒叙！
+- 【彻底去特定考题绑定】：【绝对严禁】在模板中写死 ATAM、CBAM 等单一考题专用词！统一收敛为通用的“在核心质量属性间做出精准折衷”，将具体方法名交给下划线槽位动态填入，确保通用结尾能无缝适配任意架构考题。
+- 【绝对红线禁令】：严禁管理人员加班、团队沟通、人员培训等非技术反思！反思与不足必须严格限定在系统架构演进、质量属性权衡、高可用治理或性能瓶颈等技术位面。严禁出现任何经费金额或人员规模。
+- Mark 1-2 key architectural trade-off phrases in Step 2 with <u>...</u> (e.g. <u>以最终一致性换取极低延迟</u>)。
+- 文本中共有 3 处强制收束槽位，每处必须且仅包含连续13个下划线 `_____________`：Step 2 包含 2 处（方法论与具体架构手段），Step 4 包含 1 处（未来运用的技术方向）。
+{% if source_type == "mock" %}
+- This project is AI-simulated fiction: stay self-consistent with the material above.
+{% else %}
+- This is a real project: use ONLY facts from the verified material — never invent versions, metrics, dates or org names.
+{% endif %}
+- 隐性视角设定：本项目是本人所在公司为自身业务建设，绝不写明。不得出现"自研/自主研发/公司自研"等字样；不得出现甲方/乙方、外包、中标、承建、承接、验收交付等交付方叙事；素材里若有承建方措辞，改写为公司自身业务视角。
+- 语言风格：专业沉稳的大厂系统架构师笔调，严谨深刻，展现求真务实的工程素养。
+- Output ONLY the paragraph text — no preamble, no explanation, no markdown fences.

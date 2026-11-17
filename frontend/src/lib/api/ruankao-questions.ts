@@ -1,6 +1,9 @@
 import apiClient from './client'
-import { getAuthToken } from '@/lib/auth-token'
-import { getApiUrl } from '@/lib/config'
+import {
+  LlmStreamEventError,
+  LlmStreamHttpError,
+  postSseStream,
+} from '@/lib/api/sse'
 import {
   QuestionEssayGenerateRequest,
   QuestionGenerateRequest,
@@ -31,12 +34,6 @@ export class QuestionStreamError extends Error {
   }
 }
 
-type StreamEvent =
-  | { type: 'delta'; content: string }
-  | { type: 'stage'; stage: string }
-  | { type: 'complete'; result: QuestionGenerateResult }
-  | { type: 'error'; reason: string; message?: string }
-
 function reasonFromEvent(reason: string | undefined): QuestionStreamErrorReason {
   if (reason === 'no_title') return 'no_title'
   if (reason === 'model_timeout') return 'model_timeout'
@@ -45,12 +42,6 @@ function reasonFromEvent(reason: string | undefined): QuestionStreamErrorReason 
 
 // 整篇生成的事件语法与工作台流一致，唯 complete 携带纯文本草稿本体
 // （content，无 JSON result 包装）；error 多一个 no_env 分支。
-type EssayStreamEvent =
-  | { type: 'delta'; content: string }
-  | { type: 'stage'; stage: string }
-  | { type: 'complete'; content: string }
-  | { type: 'error'; reason: string; message?: string }
-
 function essayReasonFromEvent(
   reason: string | undefined,
 ): QuestionStreamErrorReason {
@@ -58,6 +49,27 @@ function essayReasonFromEvent(
   if (reason === 'no_env') return 'no_env'
   if (reason === 'model_timeout') return 'model_timeout'
   return 'model_error'
+}
+
+// 通用 SSE reader（sse.ts）之上的错误类型映射：HTTP 流前错误按既有 reason
+// 分流，流内/网络错误沿用 reasonFromEvent（network 原样透传）
+function toQuestionStreamError(
+  error: unknown,
+  mapper: (reason: string | undefined) => QuestionStreamErrorReason,
+): QuestionStreamError {
+  if (error instanceof LlmStreamHttpError) {
+    return new QuestionStreamError(
+      mapper(error.reason ?? undefined),
+      `HTTP ${error.status}`,
+    )
+  }
+  if (error instanceof LlmStreamEventError) {
+    const reason: QuestionStreamErrorReason =
+      error.reason === 'network' ? 'network' : mapper(error.reason)
+    return new QuestionStreamError(reason, error.message)
+  }
+  if (error instanceof QuestionStreamError) return error
+  return new QuestionStreamError('model_error')
 }
 
 export const ruankaoQuestionsApi = {
@@ -71,189 +83,67 @@ export const ruankaoQuestionsApi = {
     return response.data
   },
 
-  // SSE 孪生端点（chat.ts streamRun 同款骨架）：直连 API base——next dev 会
-  // 缓冲流式代理路由，token 增量会被并成一块，动画/速度就没了。
-  // complete 事件的 result 与同步端点响应同形；error 事件→QuestionStreamError。
-  // stage 事件（preparing/waiting/thinking/generating）→ onStage 回调；signal
-  // 之后的尾部可选回调与 chat.ts streamRun（onEvent, signal?, onChunk?）同款。
+  // SSE 孪生端点：直连 API base（sse.ts reader 统一处理）；complete 事件的
+  // result 与同步端点响应同形；error 事件→QuestionStreamError；signal 之后的
+  // 尾部可选回调与 chat.ts streamRun（onEvent, signal?, onChunk?）同款。
   generateStream: async (
     data: QuestionGenerateRequest,
     onDelta: (delta: string) => void,
     signal?: AbortSignal,
     onStage?: (stage: string) => void,
   ): Promise<QuestionGenerateResult> => {
-    const token = getAuthToken()
-    const apiUrl = await getApiUrl()
-    let response: Response
     try {
-      response = await fetch(
-        `${apiUrl}/api/ruankao/questions/generate/stream`,
+      return await postSseStream<QuestionGenerateResult>(
+        '/ruankao/questions/generate/stream',
+        JSON.stringify(data),
         {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token && { Authorization: `Bearer ${token}` }),
-          },
-          body: JSON.stringify(data),
           signal,
+          parseComplete: (raw) => raw as QuestionGenerateResult,
+          onEvent: (event) => {
+            if (event.type === 'delta') onDelta(event.content)
+            else if (event.type === 'stage') onStage?.(event.stage)
+          },
         },
       )
     } catch (error) {
-      if (signal?.aborted) throw error
-      throw new QuestionStreamError('network')
+      if (signal?.aborted) throw error // AbortError 透传（停止生成语义）
+      throw toQuestionStreamError(error, reasonFromEvent)
     }
-    if (!response.ok) {
-      let reason: QuestionStreamErrorReason = 'model_error'
-      try {
-        const body = (await response.json()) as {
-          detail?: { reason?: string }
-        }
-        if (body?.detail?.reason === 'no_title') reason = 'no_title'
-      } catch {
-        // 非 JSON 错误体：保持 model_error
-      }
-      throw new QuestionStreamError(reason, `HTTP ${response.status}`)
-    }
-    if (!response.body) {
-      throw new QuestionStreamError('network', 'No response body')
-    }
-
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-    let result: QuestionGenerateResult | undefined
-    while (result === undefined) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n')
-      buffer = lines.pop() || ''
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue
-        const jsonStr = line.slice(6).trim()
-        if (!jsonStr) continue
-        let event: StreamEvent
-        try {
-          event = JSON.parse(jsonStr) as StreamEvent
-        } catch (e) {
-          if (e instanceof SyntaxError) {
-            console.error('Error parsing question stream SSE data:', e)
-            continue
-          }
-          throw e
-        }
-        if (event.type === 'delta') {
-          onDelta(event.content)
-        } else if (event.type === 'stage') {
-          onStage?.(event.stage)
-        } else if (event.type === 'complete') {
-          result = event.result
-          break
-        } else {
-          throw new QuestionStreamError(
-            reasonFromEvent(event.reason),
-            event.message,
-          )
-        }
-      }
-    }
-    if (result === undefined) {
-      // 流断在 complete 之前（网络中断/代理掐断）
-      throw new QuestionStreamError('network', 'Stream ended without complete')
-    }
-    return result
   },
 
-  // 整篇生成 SSE（generateStream 同款骨架，直连 API base）：stage/delta 事件
-  // → onStage/onDelta 回调；complete 携带纯文本草稿（content）作为返回值；
-  // error 事件与流前 422（no_title/no_env）→ QuestionStreamError 类型化
-  // reason。断连取消：signal 中止后端同步取消在途模型调用。
+  // 整篇生成 SSE（generateStream 同款骨架）：complete 携带纯文本草稿作为
+  // 返回值；error 事件与流前 422（no_title/no_env）→ 类型化 reason。
+  // 断连取消：signal 中止后端同步取消在途模型调用。
   essayGenerateStream: async (
     data: QuestionEssayGenerateRequest,
     onDelta: (delta: string) => void,
     signal?: AbortSignal,
     onStage?: (stage: string) => void,
   ): Promise<string> => {
-    const token = getAuthToken()
-    const apiUrl = await getApiUrl()
-    let response: Response
+    let content: string | undefined
+    const collect = (raw: unknown): string => {
+      // 整篇生成的 complete 载荷在 content 键（无 result 包装）
+      const parsed = raw as { content?: string }
+      content = typeof parsed?.content === 'string' ? parsed.content : ''
+      return content
+    }
     try {
-      response = await fetch(
-        `${apiUrl}/api/ruankao/questions/essay/generate/stream`,
+      await postSseStream<string>(
+        '/ruankao/questions/essay/generate/stream',
+        JSON.stringify(data),
         {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token && { Authorization: `Bearer ${token}` }),
-          },
-          body: JSON.stringify(data),
           signal,
+          parseComplete: collect,
+          onEvent: (event) => {
+            if (event.type === 'delta') onDelta(event.content)
+            else if (event.type === 'stage') onStage?.(event.stage)
+          },
         },
       )
     } catch (error) {
-      if (signal?.aborted) throw error
-      throw new QuestionStreamError('network')
+      if (signal?.aborted) throw error // AbortError 透传（停止生成语义）
+      throw toQuestionStreamError(error, essayReasonFromEvent)
     }
-    if (!response.ok) {
-      let reason: QuestionStreamErrorReason = 'model_error'
-      try {
-        const body = (await response.json()) as {
-          detail?: { reason?: string }
-        }
-        if (body?.detail?.reason === 'no_title') reason = 'no_title'
-        if (body?.detail?.reason === 'no_env') reason = 'no_env'
-      } catch {
-        // 非 JSON 错误体：保持 model_error
-      }
-      throw new QuestionStreamError(reason, `HTTP ${response.status}`)
-    }
-    if (!response.body) {
-      throw new QuestionStreamError('network', 'No response body')
-    }
-
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-    let content: string | undefined
-    while (content === undefined) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n')
-      buffer = lines.pop() || ''
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue
-        const jsonStr = line.slice(6).trim()
-        if (!jsonStr) continue
-        let event: EssayStreamEvent
-        try {
-          event = JSON.parse(jsonStr) as EssayStreamEvent
-        } catch (e) {
-          if (e instanceof SyntaxError) {
-            console.error('Error parsing question essay stream SSE data:', e)
-            continue
-          }
-          throw e
-        }
-        if (event.type === 'delta') {
-          onDelta(event.content)
-        } else if (event.type === 'stage') {
-          onStage?.(event.stage)
-        } else if (event.type === 'complete') {
-          content = event.content
-          break
-        } else {
-          throw new QuestionStreamError(
-            essayReasonFromEvent(event.reason),
-            event.message,
-          )
-        }
-      }
-    }
-    if (content === undefined) {
-      // 流断在 complete 之前（网络中断/代理掐断）
-      throw new QuestionStreamError('network', 'Stream ended without complete')
-    }
-    return content
+    return content ?? ''
   },
 }

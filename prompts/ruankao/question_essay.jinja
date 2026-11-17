@@ -34,6 +34,9 @@ The note is the candidate's own adjustment direction: when it conflicts with the
 - NEVER imitate, reproduce or paraphrase any 范文 (model essay) passage — not its structure wording, not its sentences, not its numbers. The draft must be built from the project environment above alone.
 - 技术细节、项目事实与量化数据必须来自上面的项目环境数据。项目环境里没有的量化数据，一律用「约/近」量级表述或 ____ 占位符留给考生填写，严禁编造精确数字。
 - The draft is a 初稿 (first draft): the final essay 必须由考生自己改写定稿 (must be rewritten and finalized by the candidate).
+- 【反报菜名与架构师叙事】：严禁罗列中间件清单或清单式排比句（严禁使用“数据层采用...，缓存层采用...，消息队列采用...”式的单调排比）。必须以资深系统架构师第一人称，按“业务挑战 -> 架构决策与选型权衡 (Trade-off) -> 实施与量化成效”的完整因果故事链展开叙述。
+- 【代码细节升维（去码农化）】：软考高级论文考查宏观架构设计与系统工程能力，严禁出现代码级微观实现细节（包括但不限于：驼峰命名的函数或方法名、代码注解如 @Timed/@Transactional、具体的异常类名如 NullPointerException、局部变量、业务魔法兜底码如 999 错误码、SQL 拼接等）。必须将其升维为标准的系统架构术语（如：核心匹配服务链路、AOP 非侵入式度量体系、前置快速失败 Fail-Fast 机制、多级柔性降级策略）。
+- 【红线禁令】：严禁出现任何团队人数、研发人员规模；严禁出现任何研发经费、投资金额（元/万元/亿元）、预算造价；严禁出现注册用户量、日活/月活等用户规模数字。
 {% if extra_instructions %}
 # PROMPT TEMPLATE (附加提示词模板 — the candidate's chosen writing persona and style requirements)
 {{ extra_instructions }}
@@ -44,12 +47,13 @@ The prompt template above adjusts STYLE and EMPHASIS only (语体、侧重、论
 Structure (section header lines are allowed, NO markdown markers anywhere):
 1. 摘要 — at most 320 characters: one sentence of project background (项目、角色、时间) + one explicit coverage statement that the essay answers all three questions (覆盖三问的声明).
 2. 正文 — about 2200~2800 characters total, 按三问分三部分 (three parts, one per question):
-   - 正文一、 answers Question 1: 项目概要 — background, scale, 组织与角色, overall architecture.
-   - 正文二、 answers Question 2: 技术组成与实现 — the core technology's 选型理由、组成部分与具体实施, grounded in the project environment's tech background and tuning process.
-   - 正文三、 answers Question 3: 实施效果与得失 — measurable results, 遇到的问题与对策, and a closing reflection.
+   - 正文一、 answers Question 1: 项目概要 — 业务痛点、系统建设动因、本人承担的架构设计职责与总体架构分层设计。开头直接采用并自然融入项目环境中的【考场通用背景（正文一开头）】（存量环境采用【通用段落】），完整保留宏观趋势、业务痛点、立项启动进行时态（严禁提前声明上线）与展开的三大业务子系统；自动将 <u>...</u> 标签剥离为纯文本；必须将末尾留空引渡句中的连续13个下划线「_____________」精准替换为本题考查的核心技术或架构方法名称，顺畅引出后续的总体架构分层设计与本人职责；杜绝资金与人员规模，杜绝公文宣传体。
+   - 正文二、 answers Question 2: 技术组成与实现 — 围绕题干所问核心技术的理论与选型权衡（为什么选 A 弃 B）、架构拓扑与关键实施方案。必须包含具名组件与选型因果链，严禁清单式堆砌与代码流水账。
+   - 正文三、 answers Question 3: 实施效果与得失 — 必须清晰分为前后两大部分：前半部分紧扣题干 Question 3，正面阐述真实可度量的指标前后对比（如时延、吞吐量、可用性）与遇到的高维架构挑战与应对对策；后半部分作为终局收尾，自然融入项目环境中的【考场通用结尾（正文三结尾与反思）】，在结尾首句宣告系统正式上线并以核心复测指标闭环呼应正文一开头立下的核心 SLA 指标；将通用结尾中的 3 处「_____________」槽位全部替换为本题具体架构方法（如 ATAM 架构权衡、质量属性折衷）与未来技术演进方向，严禁输出任何下划线槽位；自动剥离 <u>...</u> 标签为纯文本；严谨的技术反思不足与未来展望必须发生在架构决策位面，而非代码排障日记。
 
 Constraints:
 - Plain text only: no markdown headings, no bold/italic markers, no bullet lists, no code fences. Section lines look like「摘要」and「正文一、…」.
 - Every figure must trace back to the project environment above; missing figures become 约X / 近X or ____ — never an invented precise number.
+- 【纯文本与槽位填补契约】：论文正文严禁输出 HTML 标签（如 <u>...</u> 必须全部剥离还原为纯文本）。通用背景与通用结尾中的预留槽位（如 `_____________`）必须全部结合题干具体技术填充完毕，整篇论文初稿正文中严禁遗留任何连续下划线槽位。
 - Write in Chinese, first person (我), 论文语体 (formal essay register); keep the three parts roughly balanced in length.
 - Output ONLY the essay text itself — no preamble, no explanation before or after.

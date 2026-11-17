@@ -7,6 +7,9 @@ import {
   usePolishBackground,
   useProjectEnv,
 } from '@/lib/hooks/use-project-envs'
+import { projectEnvsApi } from '@/lib/api/project-envs'
+import { scriptedStream } from '@/test/scripted-stream'
+import type { LlmStreamEvent } from '@/lib/api/sse'
 import type { ProjectEnv } from '@/lib/types/api'
 
 // cmdk 的 CommandList 需要 ResizeObserver，jsdom 没有实现
@@ -26,6 +29,17 @@ vi.mock('@/lib/hooks/use-project-envs', () => ({
   useProjectEnv: vi.fn(),
 }))
 
+// 背景润色改走流式端点（断连即取消）：mock 掉，不真开 fetch
+vi.mock('@/lib/api/project-envs', () => ({
+  projectEnvsApi: {
+    polishBackgroundStream: vi.fn(),
+  },
+}))
+
+vi.mock('./CreationModeStep', () => ({
+  CreationModeStep: () => <div data-testid="creation-step-stub" />,
+}))
+
 vi.mock('./MaterialSelectionStep', () => ({
   MaterialSelectionStep: () => <div data-testid="material-step-stub" />,
 }))
@@ -35,16 +49,27 @@ vi.mock('./MaterialSelectionStep', () => ({
 const prdPanelHandlers: {
   onConfirmReal: (payload: unknown) => void
   onConfirmMock: (payload: unknown) => void
-} = { onConfirmReal: () => {}, onConfirmMock: () => {} }
+  onGenerateReal: (payload: unknown) => void
+  onGenerateMock: (payload: unknown) => void
+} = {
+  onConfirmReal: () => {},
+  onConfirmMock: () => {},
+  onGenerateReal: () => {},
+  onGenerateMock: () => {},
+}
 
 vi.mock('./PrdImportPanel', () => ({
   DEFAULT_MY_ROLE: '系统架构师',
-  PrdImportPanel: ({ onConfirmReal, onConfirmMock }: {
+  PrdImportPanel: ({ onConfirmReal, onConfirmMock, onGenerateReal, onGenerateMock }: {
     onConfirmReal: (payload: unknown) => void
     onConfirmMock: (payload: unknown) => void
+    onGenerateReal: (payload: unknown) => void
+    onGenerateMock: (payload: unknown) => void
   }) => {
     prdPanelHandlers.onConfirmReal = onConfirmReal
     prdPanelHandlers.onConfirmMock = onConfirmMock
+    prdPanelHandlers.onGenerateReal = onGenerateReal
+    prdPanelHandlers.onGenerateMock = onGenerateMock
     return (
       <div>
         <button
@@ -81,6 +106,41 @@ vi.mock('./PrdImportPanel', () => ({
           }
         >
           mock
+        </button>
+        <button
+          type="button"
+          data-testid="prd-stub-generate-real"
+          onClick={() =>
+            onGenerateReal({
+              name: '物流 TMS 系统',
+              background: 'PRD 背景。',
+              period_start: '2025.02',
+              period_end: '2025.09',
+              keywords: ['TMS', '物流'],
+              tech_background: 'PRD 技术栈。',
+              tuning_process: null,
+              problems_solutions: null,
+              my_role: '系统架构师',
+            })
+          }
+        >
+          gen-real
+        </button>
+        <button
+          type="button"
+          data-testid="prd-stub-generate-mock"
+          onClick={() =>
+            onGenerateMock({
+              name: '物流 TMS 系统',
+              keywords: ['TMS', '物流'],
+              industry: '物流行业',
+              period_start: '2025.02',
+              period_end: '2025.09',
+              prd_seed: { background: 'PRD 背景。' },
+            })
+          }
+        >
+          gen-mock
         </button>
       </div>
     )
@@ -174,17 +234,17 @@ describe('CreateEnvWizard materials flow', () => {
     mutations = setupMutationMocks()
   })
 
-  it('mock mode shows 4 steps with the materials step indicator', () => {
+  it('mock mode shows 4 steps with the mid step indicator', () => {
     render(<CreateEnvWizard open onOpenChange={vi.fn()} />)
 
     fireEvent.click(screen.getByTestId('env-mode-mock'))
 
     expect(screen.getByText('projectEnvs.stepMaterials')).toBeInTheDocument()
     expect(screen.getByText('projectEnvs.generateMaterials')).toBeInTheDocument()
-    expect(screen.getByText('projectEnvs.skipMaterials')).toBeInTheDocument()
+    expect(screen.getByText('projectEnvs.createAndVerify')).toBeInTheDocument()
   })
 
-  it('submits flow=materials from the primary button and lands on step 3', () => {
+  it('submits flow=creation from the primary generate button and lands on the creation step', () => {
     render(<CreateEnvWizard open onOpenChange={vi.fn()} />)
 
     fillMockForm()
@@ -195,15 +255,16 @@ describe('CreateEnvWizard materials flow', () => {
     const mutation = mutations.materialsMutation
     expect(mutation.mutate).toHaveBeenCalledTimes(1)
     const [payload, options] = mutation.mutate.mock.calls[0]
-    expect(payload.flow).toBe('materials')
+    expect(payload.flow).toBe('creation')
     expect(payload.keywords).toEqual(['微服务', '高并发'])
 
-    // job created -> wizard moves to the materials step
-    act(() => options.onSuccess({ id: 'project_env:new' }))
-    expect(screen.getByTestId('material-step-stub')).toBeInTheDocument()
+    // job_id 为 null（无后台任务）：向导直接落创造模式步
+    act(() => options.onSuccess({ id: 'project_env:new', job_id: null }))
+    expect(screen.getByTestId('creation-step-stub')).toBeInTheDocument()
+    expect(screen.queryByTestId('material-step-stub')).not.toBeInTheDocument()
   })
 
-  it('submits flow=direct from the skip button and jumps to verification', () => {
+  it('submits flow=direct from the 创建并验证 button and jumps to verification', () => {
     render(<CreateEnvWizard open onOpenChange={vi.fn()} />)
 
     fillMockForm()
@@ -214,11 +275,28 @@ describe('CreateEnvWizard materials flow', () => {
     expect(mutation.mutate.mock.calls[0][0].flow).toBe('direct')
 
     const options = mutation.mutate.mock.calls[0][1]
-    act(() => options.onSuccess({ id: 'project_env:new' }))
+    act(() => options.onSuccess({ id: 'project_env:new', job_id: 'job-1' }))
     expect(screen.getByTestId('verification-stub')).toBeInTheDocument()
     expect(
       screen.queryByTestId('material-step-stub')
     ).not.toBeInTheDocument()
+  })
+
+  it('reopening a creation_pending env lands on the creation step', () => {
+    vi.mocked(useProjectEnv).mockReturnValue({
+      data: {
+        ...verifiedEnv,
+        status: 'creation_pending',
+      } as unknown as ProjectEnv,
+      isError: false,
+    } as unknown as ReturnType<typeof useProjectEnv>)
+
+    render(
+      <CreateEnvWizard open onOpenChange={vi.fn()} initialEnvId="project_env:e1" />
+    )
+
+    expect(screen.getByTestId('creation-step-stub')).toBeInTheDocument()
+    expect(screen.queryByTestId('verification-stub')).not.toBeInTheDocument()
   })
 
   it('reopening a material_ready env lands on the materials step', () => {
@@ -414,6 +492,67 @@ describe('CreateEnvWizard PRD import flow', () => {
     expect(payload.my_role).toBe('技术总监')
   })
 
+  it('manual real form generate button defers verification and lands on the creation step', () => {
+    render(<CreateEnvWizard open onOpenChange={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('env-mode-real'))
+    const byId = (id: string) => document.getElementById(id) as HTMLInputElement
+    fireEvent.change(byId('env-name'), { target: { value: '电网采集平台' } })
+    fireEvent.change(byId('env-background'), { target: { value: '某电网数据采集改造项目。' } })
+    fireEvent.change(byId('env-tech'), { target: { value: 'Spring Boot + Kafka。' } })
+    fireEvent.click(screen.getByTestId('period-stub'))
+
+    const defer = screen.getByTestId('env-create-defer-submit') as HTMLButtonElement
+    expect(defer.disabled).toBe(false)
+    fireEvent.click(defer)
+
+    expect(mutations.createMutation.mutate).toHaveBeenCalledTimes(1)
+    const [payload, options] = mutations.createMutation.mutate.mock.calls[0]
+    expect(payload.defer_verification).toBe(true)
+    expect(payload.source_type).toBe('real')
+    // 现状入口（创建并验证）不带 defer 标记
+    mutations.createMutation.mutate.mockClear()
+    fireEvent.click(screen.getByTestId('env-create-submit'))
+    expect(
+      mutations.createMutation.mutate.mock.calls[0][0].defer_verification
+    ).toBeUndefined()
+
+    act(() => options.onSuccess({ id: 'project_env:new' }))
+    expect(screen.getByTestId('creation-step-stub')).toBeInTheDocument()
+  })
+
+  it('PRD real generate button creates with defer_verification and lands on the creation step', () => {
+    render(<CreateEnvWizard open onOpenChange={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('env-mode-import'))
+
+    fireEvent.click(screen.getByTestId('prd-stub-generate-real'))
+    expect(mutations.createMutation.mutate).toHaveBeenCalledTimes(1)
+    const [payload, options] = mutations.createMutation.mutate.mock.calls[0]
+    expect(payload).toMatchObject({
+      source_type: 'real',
+      prd_imported: true,
+      defer_verification: true,
+      keywords: ['TMS', '物流'],
+    })
+
+    act(() => options.onSuccess({ id: 'project_env:new' }))
+    expect(screen.getByTestId('creation-step-stub')).toBeInTheDocument()
+  })
+
+  it('PRD mock generate button submits flow=creation with prd_seed and lands on the creation step', () => {
+    render(<CreateEnvWizard open onOpenChange={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('env-mode-import'))
+
+    fireEvent.click(screen.getByTestId('prd-stub-generate-mock'))
+    expect(mutations.directMutation.mutate).toHaveBeenCalledTimes(1)
+    const [payload, options] = mutations.directMutation.mutate.mock.calls[0]
+    expect(payload.flow).toBe('creation')
+    expect(payload.prd_seed).toEqual({ background: 'PRD 背景。' })
+
+    act(() => options.onSuccess({ id: 'project_env:new', job_id: null }))
+    expect(screen.getByTestId('creation-step-stub')).toBeInTheDocument()
+    expect(screen.queryByTestId('verification-stub')).not.toBeInTheDocument()
+  })
+
   it('real channel confirm creates with prd_imported and lands on verification (step 3)', () => {
     render(<CreateEnvWizard open onOpenChange={vi.fn()} />)
     fireEvent.click(screen.getByTestId('env-mode-import'))
@@ -528,5 +667,64 @@ describe('CreateEnvWizard preset seed', () => {
       screen.getByLabelText('projectEnvs.mockNameLabel'),
     ).toHaveValue('论负载均衡技术的应用')
     expect(screen.getByText('负载均衡')).toBeInTheDocument()
+  })
+})
+
+describe('CreateEnvWizard polish stream', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    setupMutationMocks()
+  })
+
+  it('polishes the background through the stream and adopts the preview', async () => {
+    vi.mocked(projectEnvsApi.polishBackgroundStream).mockImplementation((_data, onEvent) =>
+      scriptedStream(
+        [{ type: 'stage', stage: 'generating' }] as LlmStreamEvent<never>[],
+        { polished: '润色后的项目背景。' },
+      )(onEvent as (e: LlmStreamEvent<{ polished: string }>) => void),
+    )
+    render(<CreateEnvWizard open onOpenChange={vi.fn()} />)
+
+    fireEvent.click(screen.getByTestId('env-mode-real'))
+    const backgroundBox = screen.getByLabelText(/projectEnvs.backgroundLabel/) as HTMLTextAreaElement
+    fireEvent.change(backgroundBox, { target: { value: '原始背景。' } })
+    fireEvent.click(screen.getByRole('button', { name: 'projectEnvs.polish' }))
+    await act(async () => {})
+
+    expect(projectEnvsApi.polishBackgroundStream).toHaveBeenCalledWith(
+      { background: '原始背景。', name: undefined, tech_background: undefined },
+      expect.any(Function),
+      expect.anything(),
+    )
+    expect(screen.getByTestId('polish-preview')).toBeInTheDocument()
+    expect(screen.getByText('润色后的项目背景。')).toBeInTheDocument()
+
+    // 采用 → 润色稿写回输入框
+    fireEvent.click(screen.getByRole('button', { name: 'projectEnvs.polishAdopt' }))
+    expect(
+      (screen.getByLabelText(/projectEnvs.backgroundLabel/) as HTMLTextAreaElement).value
+    ).toBe('润色后的项目背景。')
+  })
+
+  it('shows the failed branch when the stream errors', async () => {
+    const { LlmStreamEventError } = await import('@/lib/api/sse')
+    vi.mocked(projectEnvsApi.polishBackgroundStream).mockImplementation((_data, onEvent) =>
+      scriptedStream([], { polished: '' })(
+        onEvent as (e: LlmStreamEvent<{ polished: string }>) => void,
+      ).then(() => {
+        throw new LlmStreamEventError('model_error')
+      }),
+    )
+    render(<CreateEnvWizard open onOpenChange={vi.fn()} />)
+
+    fireEvent.click(screen.getByTestId('env-mode-real'))
+    fireEvent.change(screen.getByLabelText(/projectEnvs.backgroundLabel/), {
+      target: { value: '原始背景。' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'projectEnvs.polish' }))
+    await act(async () => {})
+
+    expect(screen.getByText('projectEnvs.polishFailed')).toBeInTheDocument()
+    expect(screen.queryByTestId('polish-preview')).not.toBeInTheDocument()
   })
 })

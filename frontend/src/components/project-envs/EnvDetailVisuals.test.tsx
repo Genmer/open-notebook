@@ -3,9 +3,11 @@ import { describe, it, expect } from 'vitest'
 import { EnvTimeline } from './EnvTimeline'
 import { StatTiles } from './StatTiles'
 import { TechStackCards } from './TechStackCards'
+import { TuningFlow } from './TuningFlow'
+import { ProblemSolutionCards } from './ProblemSolutionCards'
 import { accentOf } from './env-accent'
 import { isForbiddenStat } from '@/lib/utils/env-structure'
-import type { TechItem } from '@/lib/utils/env-structure'
+import type { FlowStep, ProblemPair, TechItem } from '@/lib/utils/env-structure'
 
 // useTranslation is mocked globally in setup.ts (t returns the key string)
 const accent = accentOf('project_env:render-test')
@@ -83,10 +85,11 @@ describe('TechStackCards', () => {
     kind: 'database',
   }))
 
-  it('shows 8 cards, "—" for missing version, +N overflow card with full names in title', () => {
+  it('shows 8 cards, omits dash for missing version, +N overflow card with full names in title', () => {
     render(<TechStackCards items={items} accent={accent} narrative="narrative text" />)
     expect(screen.getAllByTestId('env-detail-tech-card')).toHaveLength(8)
-    expect(screen.getByText('Tech 2').parentElement?.textContent).toContain('—')
+    expect(screen.getByText('Tech 2')).toBeInTheDocument()
+    expect(screen.getByText('Tech 2').parentElement?.textContent).not.toContain('—')
     const overflow = screen.getByText('+2')
     expect(overflow.getAttribute('title')).toBe('Tech 9、Tech 10')
     expect(screen.getByText('narrative text')).toBeInTheDocument()
@@ -137,5 +140,203 @@ describe('TechStackCards', () => {
     expect(overflowTitle).toBe('Redis、Kafka')
     expect(overflowTitle).not.toContain('\n')
     expect(overflowTitle).not.toContain('projectEnvs.glossary')
+  })
+})
+
+describe('TuningFlow', () => {
+  const steps: FlowStep[] = [
+    {
+      kind: 'lead',
+      title: '系统进入性能攻坚阶段',
+      body: '压测发现P99高达9秒，耗时主要集中于初始解构造与搜索。',
+    },
+    {
+      kind: 'action',
+      title: '调整首次解策略为最短路径启发式',
+      body: '大幅缩短求解器初始解构造时间。',
+    },
+    {
+      kind: 'action',
+      title: '设定求解时限与开启并行搜索',
+      body: '避免个别大实例无限耗时并利用多核算力。',
+    },
+    {
+      kind: 'outcome',
+      title: '',
+      body: '排线接口P99降至2.1秒，灰度上线并通过终验。',
+      metrics: [
+        {
+          label: 'P99',
+          from: '9秒',
+          to: '2.1秒',
+          direction: 'down',
+          context: 'P99由9秒降至2.1秒',
+        },
+      ],
+    },
+  ]
+
+  it('renders flowchart card structure with 01/02 badges, stage titles, metric capsules, and arrows', () => {
+    render(<TuningFlow steps={steps} accent={accent} original="原始调优文本完整内容" />)
+
+    // Flow container
+    expect(screen.getByTestId('env-detail-tuning-flow')).toBeInTheDocument()
+
+    // Lead stage
+    const lead = screen.getByTestId('env-detail-tuning-lead')
+    expect(lead).toBeInTheDocument()
+    expect(lead.textContent).toContain('00')
+    expect(lead.textContent).toContain('系统进入性能攻坚阶段')
+
+    // Action stages with 01, 02 numbers
+    const step1 = screen.getByTestId('env-detail-step-1')
+    expect(step1).toBeInTheDocument()
+    expect(step1.textContent).toContain('01')
+    expect(step1.textContent).toContain('调整首次解策略为最短路径启发式')
+
+    const step2 = screen.getByTestId('env-detail-step-2')
+    expect(step2).toBeInTheDocument()
+    expect(step2.textContent).toContain('02')
+    expect(step2.textContent).toContain('设定求解时限与开启并行搜索')
+
+    // Outcome stage with metric capsule
+    const outcome = screen.getByTestId('env-detail-tuning-outcome')
+    expect(outcome).toBeInTheDocument()
+    expect(outcome.textContent).toContain('projectEnvs.detailOutcome')
+    expect(outcome.textContent).toContain('P99')
+    expect(outcome.textContent).toContain('9秒')
+    expect(outcome.textContent).toContain('2.1秒')
+
+    // Original collapsible
+    expect(screen.getByText('projectEnvs.detailOriginalText')).toBeInTheDocument()
+  })
+
+  it('applies Excalidraw blueprint whiteboard styles (grid canvas, dashed spine, tilted badges, teal arrows, and metric styling)', () => {
+    const { container } = render(
+      <TuningFlow steps={steps} accent={accent} original="原始调优文本完整内容" />
+    )
+
+    // Blueprint grid whiteboard canvas
+    const canvas = container.querySelector('.bg-\\[size\\:16px_16px\\]')
+    expect(canvas).toBeInTheDocument()
+    expect(canvas?.className).toContain('border-teal-200/60')
+    expect(canvas?.className).toContain('bg-teal-50/15')
+
+    // Central dashed spine line
+    const spine = canvas?.querySelector('.border-dashed')
+    expect(spine).toBeInTheDocument()
+    expect(spine?.className).toContain('border-teal-400/50')
+
+    // Step cards blueprint color contrast
+    const lead = screen.getByTestId('env-detail-tuning-lead')
+    expect(lead.className).toContain('border-sky-300')
+    expect(lead.className).toContain('bg-sky-50/90')
+
+    const step1 = screen.getByTestId('env-detail-step-1')
+    expect(step1.className).toContain('border-teal-300')
+    expect(step1.className).toContain('bg-teal-50/80')
+
+    const outcome = screen.getByTestId('env-detail-tuning-outcome')
+    expect(outcome.className).toContain('border-emerald-400')
+    expect(outcome.className).toContain('bg-emerald-50/90')
+
+    // Playful rotation badges
+    const leadBadge = lead.querySelector('span.-rotate-1')
+    expect(leadBadge).toBeInTheDocument()
+    expect(leadBadge?.textContent).toBe('00')
+
+    const step1Badge = step1.querySelector('span.rotate-1')
+    expect(step1Badge).toBeInTheDocument()
+    expect(step1Badge?.textContent).toBe('01')
+
+    const step2 = screen.getByTestId('env-detail-step-2')
+    const step2Badge = step2.querySelector('span.-rotate-1')
+    expect(step2Badge).toBeInTheDocument()
+    expect(step2Badge?.textContent).toBe('02')
+
+    const outcomeBadge = outcome.querySelector('span.rotate-1')
+    expect(outcomeBadge).toBeInTheDocument()
+
+    // 3 connector arrows between 4 stages
+    const arrows = canvas?.querySelectorAll('.border-teal-300\\/80')
+    expect(arrows).toHaveLength(3)
+    arrows?.forEach((arrow) => {
+      expect(arrow.className).toContain('text-teal-600')
+      expect(arrow.className).toContain('bg-teal-50')
+    })
+
+    // Outcome metric chip with strikethrough from-value and green arrow
+    const chip = outcome.querySelector('span.font-mono')
+    expect(chip?.className).toContain('border-emerald-400/50')
+    expect(chip?.className).toContain('bg-emerald-100/70')
+    const strike = chip?.querySelector('.line-through')
+    expect(strike).toBeInTheDocument()
+    expect(strike?.textContent).toBe('9秒')
+    expect(chip?.textContent).toContain('2.1秒')
+  })
+
+  it('fewer than 2 steps → renders nothing', () => {
+    const { container } = render(
+      <TuningFlow
+        steps={[{ kind: 'lead', title: '单步', body: '无后续' }]}
+        accent={accent}
+        original="x"
+      />
+    )
+    expect(container).toBeEmptyDOMElement()
+  })
+})
+
+describe('ProblemSolutionCards', () => {
+  const pairs: ProblemPair[] = [
+    {
+      problem: '超大规模订单使距离矩阵计算耗时不可控',
+      solution: '利用OSRM离线预计算门店间距离矩阵并缓存于Redis。',
+    },
+    {
+      problem: '城配业务约束复杂难以直接表达',
+      solution: '采用软时间窗惩罚与容量约束相结合的建模方式。',
+    },
+  ]
+
+  it('renders paired blue/green contrast cards with Challenge/Q and Solution/A badges', () => {
+    render(<ProblemSolutionCards pairs={pairs} intro="项目攻坚解决两个关键问题" accent={accent} />)
+
+    expect(screen.getByTestId('env-detail-pairs')).toBeInTheDocument()
+    expect(screen.getByText('项目攻坚解决两个关键问题')).toBeInTheDocument()
+
+    // Pair 0
+    const p0 = screen.getByTestId('env-detail-pair-problem-0')
+    expect(p0.textContent).toContain('Challenge / Q1')
+    expect(p0.textContent).toContain('超大规模订单使距离矩阵计算耗时不可控')
+
+    const s0 = screen.getByTestId('env-detail-pair-solution-0')
+    expect(s0.textContent).toContain('Solution / A1')
+    expect(s0.textContent).toContain('OSRM离线预计算')
+
+    // Pair 1
+    const p1 = screen.getByTestId('env-detail-pair-problem-1')
+    expect(p1.textContent).toContain('Challenge / Q2')
+    expect(p1.textContent).toContain('城配业务约束复杂难以直接表达')
+
+    const s1 = screen.getByTestId('env-detail-pair-solution-1')
+    expect(s1.textContent).toContain('Solution / A2')
+    expect(s1.textContent).toContain('软时间窗惩罚')
+  })
+
+  it('neutral card fallback when solution is null (zero text loss)', () => {
+    const neutralPairs: ProblemPair[] = [
+      { problem: '只有问题描述的段落文本，无法提取对策', solution: null },
+    ]
+    render(<ProblemSolutionCards pairs={neutralPairs} intro="" accent={accent} />)
+
+    const p0 = screen.getByTestId('env-detail-pair-problem-0')
+    expect(p0.textContent).toContain('只有问题描述的段落文本，无法提取对策')
+    expect(screen.queryByTestId('env-detail-pair-solution-0')).not.toBeInTheDocument()
+  })
+
+  it('empty pairs → renders nothing', () => {
+    const { container } = render(<ProblemSolutionCards pairs={[]} intro="" accent={accent} />)
+    expect(container).toBeEmptyDOMElement()
   })
 })

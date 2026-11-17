@@ -18,6 +18,7 @@ interface CreateSourceFormData {
   title?: string
   url?: string
   content?: string
+  text_format: 'txt' | 'md'
   file?: FileList | File
   notebooks?: string[]
   transformations?: string[]
@@ -90,7 +91,7 @@ const getSourceTypes = (t: TFunction) => [
 interface SourceTypeStepProps {
   control: Control<CreateSourceFormData>
   register: UseFormRegister<CreateSourceFormData>
-  setValue: UseFormSetValue<CreateSourceFormData>
+  setValue?: UseFormSetValue<CreateSourceFormData>
   errors: FieldErrors<CreateSourceFormData>
   urlValidationErrors?: { url: string; line: number }[]
   onClearUrlErrors?: () => void
@@ -104,9 +105,8 @@ export function SourceTypeStep({ control, register, setValue, errors, urlValidat
   const selectedType = useWatch({ control, name: 'type' })
   const urlInput = useWatch({ control, name: 'url' })
   const fileInput = useWatch({ control, name: 'file' })
+  const textFormat = useWatch({ control, name: 'text_format' }) ?? 'txt'
 
-  // Track if HTML content was pasted
-  const [hasHtmlContent, setHasHtmlContent] = useState(false)
   const [fileDragging, setFileDragging] = useState(false)
 
   // react-hook-form owns the (sr-only) input; a drop assigns the dropped files
@@ -120,29 +120,6 @@ export function SourceTypeStep({ control, register, setValue, errors, urlValidat
     if (input) {
       input.files = dropped
       input.dispatchEvent(new Event('change', { bubbles: true }))
-    }
-  }
-
-  // Handle paste event to check for HTML content in clipboard
-  const handleTextPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const htmlContent = event.clipboardData.getData('text/html')
-
-    // If HTML content is available, use it instead of plain text
-    if (htmlContent) {
-      event.preventDefault()
-      // Get current content and cursor position
-      const textarea = event.currentTarget
-      const start = textarea.selectionStart
-      const end = textarea.selectionEnd
-      const currentValue = textarea.value
-
-      // Insert HTML content at cursor position (replacing selection if any)
-      const newValue = currentValue.substring(0, start) + htmlContent + currentValue.substring(end)
-      setValue('content', newValue, { shouldValidate: true })
-      setHasHtmlContent(true)
-    } else {
-      // Plain text paste - clear the HTML indicator
-      setHasHtmlContent(false)
     }
   }
 
@@ -324,22 +301,38 @@ export function SourceTypeStep({ control, register, setValue, errors, urlValidat
                   {type.value === 'text' && (
                     <div>
                       <Label htmlFor="content" className="mb-2 block">{t('sources.textContentLabel')}</Label>
-                      {hasHtmlContent && (
-                        <p className="mb-2 flex items-center gap-2 text-sm text-teal">
-                          <span className="h-1.5 w-1.5 rounded-full bg-teal" aria-hidden="true" />
-                          {t('sources.htmlDetected')}
-                        </p>
-                      )}
                       <Textarea
                         id="content"
                         {...register('content')}
                         placeholder={t('sources.textPlaceholder')}
                         rows={6}
-                        onPaste={handleTextPaste}
+                        className="max-h-[260px] overflow-y-auto"
                       />
                       {errors.content && (
                         <p className="text-sm text-destructive mt-1">{errors.content.message}</p>
                       )}
+                      <div className="mt-3 flex items-center gap-2" data-testid="text-format-selector">
+                        <span className="text-xs text-muted-foreground">{t('sources.textFormatLabel')}</span>
+                        <div className="inline-flex overflow-hidden rounded-md border border-border" role="group" aria-label={t('sources.textFormatLabel')}>
+                          {(['txt', 'md'] as const).map((fmt) => (
+                            <button
+                              key={fmt}
+                              type="button"
+                              data-testid={`text-format-${fmt}`}
+                              aria-pressed={textFormat === fmt}
+                              onClick={() => setValue?.('text_format', fmt, { shouldDirty: true })}
+                              className={cn(
+                                'px-2.5 py-1 text-xs font-medium transition-colors',
+                                textFormat === fmt
+                                  ? 'bg-primary text-primary-foreground'
+                                  : 'bg-card text-muted-foreground hover:bg-muted'
+                              )}
+                            >
+                              {fmt === 'txt' ? t('sources.textFormatTxt') : t('sources.textFormatMd')}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     </div>
                   )}
                 </TabsContent>

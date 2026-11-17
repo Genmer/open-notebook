@@ -325,7 +325,9 @@ class SourceAnnotationCreate(BaseModel):
     color: str = Field(
         ..., description="Semantic color token (gold/fern/plum/slate/clay)"
     )
-    line_style: str = Field("wavy", description="wavy | straight")
+    line_style: str = Field(
+        "wavy", description="Underline shape: wavy | straight | mark (highlighter)"
+    )
     body: Optional[str] = Field(None, description="Annotation text (optional)")
     display_position: Optional[str] = Field(
         None,
@@ -600,6 +602,9 @@ class SourceCreate(BaseModel):
     url: Optional[str] = Field(None, description="URL for link type")
     file_path: Optional[str] = Field(None, description="File path for upload type")
     content: Optional[str] = Field(None, description="Text content for text type")
+    text_format: Optional[Literal["txt", "md"]] = Field(
+        None, description="Save format for text type sources (filename extension)"
+    )
     title: Optional[str] = Field(None, description="Source title")
     transformations: Optional[List[str]] = Field(
         default_factory=list,
@@ -684,6 +689,8 @@ class SourceResponse(BaseModel):
     # Notebook associations
     notebooks: Optional[List[str]] = None
     embedding: Optional[SourceEmbeddingStatus] = None
+    # True when the rule engine recognizes the full text as a 软考 essay
+    is_essay: bool = False
 
 
 class SourceListResponse(BaseModel):
@@ -702,6 +709,8 @@ class SourceListResponse(BaseModel):
     status: Optional[str] = None
     processing_info: Optional[Dict[str, Any]] = None
     embedding_status: Optional[str] = None
+    # True when the rule engine recognizes the full text as a 软考 essay
+    is_essay: bool = False
 
 
 class SourceTitleResponse(BaseModel):
@@ -1659,11 +1668,21 @@ class ProjectEnvCreate(BaseModel):
     my_role: Optional[str] = None
     scale: Optional[str] = None
     generic_paragraph: Optional[str] = Field(None, max_length=5000)
+    generic_background: Optional[str] = Field(None, max_length=5000)
+    generic_closing: Optional[str] = Field(None, max_length=5000)
     background_ai_polished: bool = Field(
         False, description="Background text came from the polish endpoint"
     )
     prd_imported: bool = Field(
         False, description="Fields came from the PRD-parse preview (real channel)"
+    )
+    prd_content: Optional[str] = Field(None, description="Original PRD content text")
+    prd_filename: Optional[str] = Field(
+        None, description="Original PRD filename if uploaded"
+    )
+    defer_verification: bool = Field(
+        False,
+        description="Enter the creation flow (生成素材) instead of verifying now",
     )
 
 
@@ -1680,6 +1699,10 @@ class ProjectEnvUpdate(BaseModel):
     my_role: Optional[str] = None
     scale: Optional[str] = None
     generic_paragraph: Optional[str] = Field(None, max_length=5000)
+    generic_background: Optional[str] = Field(None, max_length=5000)
+    generic_closing: Optional[str] = Field(None, max_length=5000)
+    # prd_content/prd_filename 有意不在 PUT 模型：PRD 原稿只读，只能随
+    # 创建/PRD 导入通道写入（update 循环从不应用它们）
 
 
 class ProjectEnvResponse(BaseModel):
@@ -1691,15 +1714,23 @@ class ProjectEnvResponse(BaseModel):
     source_type: str
     keywords: Optional[List[str]] = None
     industry: Optional[str] = None
+    # 仅 creation_pending 的详情响应携带（续作引导数已确认框）；列表恒空
+    creation_draft: Optional[Dict[str, Any]] = None
     tech_background: str = ""
     tuning_process: Optional[str] = None
     problems_solutions: Optional[str] = None
     my_role: Optional[str] = None
     scale: Optional[str] = None
     generic_paragraph: Optional[str] = None
+    generic_background: Optional[str] = None
+    generic_closing: Optional[str] = None
+    prd_content: Optional[str] = None
+    prd_filename: Optional[str] = None
     # Mock drafts live here until promotion; the detail dialog shows them
     # while the environment is still pending verification.
     draft_content: Optional[Dict[str, Any]] = None
+    # 创造模式收口后选中的技术栈卡片（详情页直接渲染）
+    tech_cards: Optional[Dict[str, Any]] = None
     status: str
     ai_assisted: Optional[Dict[str, Any]] = None
     time_adjusted: Optional[Dict[str, Any]] = None
@@ -1722,11 +1753,16 @@ class MockGenerateRequest(BaseModel):
     flow: str = Field("direct", description="direct | materials")
     # PRD 抽取的五叙述字段种子：仅 direct 流程（seed 与 materials 互斥）
     prd_seed: Optional[Dict[str, str]] = Field(None)
+    prd_content: Optional[str] = Field(None, description="Original PRD content text")
+    prd_filename: Optional[str] = Field(
+        None, description="Original PRD filename if uploaded"
+    )
 
 
 class MockGenerateResponse(BaseModel):
     id: str
-    job_id: str
+    # flow=creation（生成素材）不提交任何后台任务
+    job_id: Optional[str] = None
 
 
 # PRD 导入（prd-parse）：解析草稿的 API 镜像（pipeline 侧 PrdParseDraft 是 LLM
@@ -1750,6 +1786,8 @@ class PrdParseResponse(BaseModel):
     omitted: List[str] = []
     input_truncated: bool = False
     extracted_chars: int = 0
+    prd_content: Optional[str] = None
+    prd_filename: Optional[str] = None
 
 
 class PolishBackgroundRequest(BaseModel):
@@ -1786,6 +1824,71 @@ class MaterialsSubmitRequest(BaseModel):
     route_id: Optional[str] = None  # kind=routes 时必填
 
 
+# --- 创造模式（生成素材流：逐框生成/编辑/保存，收口进验证管线） ---
+
+
+class CreationStatusResponse(BaseModel):
+    status: str
+    creation_draft: Optional[Dict[str, Any]] = None
+    # 注册表在途的素材框名（后台续跑中的生成任务；前端据此 attach_only 重挂）
+    running_stages: List[str] = []
+
+
+class CreationGenerateResponse(BaseModel):
+    stage: str
+    text: Optional[str] = None
+    # background 框在 keywords/prd 通道附带 AI 生成的本人角色
+    my_role: Optional[str] = None
+    cards: Optional[List[Dict[str, Any]]] = None
+    paragraph: Optional[str] = None
+    dropped: Optional[int] = None
+    generic_background: Optional[str] = None
+    generic_closing: Optional[str] = None
+
+
+class CreationGenerateRequest(BaseModel):
+    # 用户为本次生成补充的提示词（空=不带；方向性参考，从属于模板结构契约）
+    prompt: Optional[str] = None
+    target: Optional[str] = Field("all", description="all | background | closing")
+
+
+class CreationCardsRegenerateRequest(BaseModel):
+    mode: str = Field(..., description="more | polish")
+    prompt: Optional[str] = None
+
+
+class CreationCardsRegenerateResponse(BaseModel):
+    cards: List[Dict[str, Any]] = Field(default_factory=list)
+    paragraph: Optional[str] = None
+    dropped: int = 0
+    rounds_used: int = 0
+
+
+class CreationParagraphRequest(BaseModel):
+    cards: List[Dict[str, Any]] = Field(..., description="选中的技术栈卡片")
+    prompt: Optional[str] = None
+
+
+class CreationParagraphResponse(BaseModel):
+    paragraph: str
+
+
+class CreationBoxSaveRequest(BaseModel):
+    # 文本框：text（background 框可带 my_role）；tech_stack 框：cards + paragraph；generic_paragraph 框：可带 generic_background + generic_closing
+    text: Optional[str] = None
+    my_role: Optional[str] = None
+    cards: Optional[List[Dict[str, Any]]] = None
+    paragraph: Optional[str] = None
+    generic_background: Optional[str] = None
+    generic_closing: Optional[str] = None
+    prompt: Optional[str] = None
+
+
+class CreationFinalizeRequest(BaseModel):
+    # 收口时覆盖本人角色（不传则沿用 creation_draft.my_role）
+    my_role: Optional[str] = Field(None, max_length=4000)
+
+
 class ReverifyResponse(BaseModel):
     job_id: str
 
@@ -1793,7 +1896,7 @@ class ReverifyResponse(BaseModel):
 class SkippedEnv(BaseModel):
     env_id: str
     name: str
-    reason_code: str  # "running" | "prd_basis_lost" | "error"
+    reason_code: str  # "running" | "prd_basis_lost" | "creation_pending" | "error"
 
 
 class ReverifyAllResponse(BaseModel):
@@ -1820,6 +1923,19 @@ class SuggestClaimRewriteResponse(BaseModel):
 
 class GenericParagraphResponse(BaseModel):
     paragraph: str
+
+
+class GenericBackgroundResponse(BaseModel):
+    generic_background: str
+
+
+class GenericClosingResponse(BaseModel):
+    generic_closing: str
+
+
+class GenericDualResponse(BaseModel):
+    generic_background: str
+    generic_closing: str
 
 
 class FixedPartsResponse(BaseModel):
@@ -1910,6 +2026,45 @@ class DanglingCleanupResponse(BaseModel):
     removed: int
 
 
+# Ruankao essay structure API models (软考论文分段识别, ADR-021).
+RuankaoEssaySectionType = Literal[
+    "abstract", "background", "q2", "arg1", "arg2", "arg3", "arg4", "closing"
+]
+
+
+class RuankaoEssaySection(BaseModel):
+    type: RuankaoEssaySectionType
+    start_offset: int = Field(
+        ...,
+        ge=0,
+        description="Unicode code point index of the section start in source full_text",
+    )
+    end_offset: int = Field(
+        ...,
+        ge=0,
+        description=(
+            "Unicode code point index of the section end (exclusive); "
+            "full_text[start_offset:end_offset] is always the section text"
+        ),
+    )
+    char_count: int = Field(..., ge=0, description="end_offset - start_offset")
+    confidence: float = Field(..., ge=0.0, le=1.0)
+
+
+class RuankaoEssayStructureResponse(BaseModel):
+    source_id: str
+    analyzed: bool = Field(..., description="False when no result is stored")
+    is_essay: bool
+    overall_confidence: Optional[float] = None
+    sections: List[RuankaoEssaySection] = Field(default_factory=list)
+    created: Optional[str] = None
+    updated: Optional[str] = None
+
+
+class RuankaoEssayStructureAnalyzeRequest(BaseModel):
+    source_id: str = Field(..., min_length=1)
+
+
 # Ruankao question workbench generation API models (软考题目工作台生成).
 # Red line (ADR-017): the request carries ONLY exam metadata (title / year /
 # domain / the three question prompts) plus the candidate's own note — there
@@ -1975,6 +2130,8 @@ class Q2PointsResult(BaseModel):
     framework: str
     points: List[QuestionQ2Point]
     outline_hint: str
+    # 本次概念核验通道：cache=本地知识库 / web=真联网核验 / unavailable=不可用
+    concept_verification: Optional[Literal["cache", "web", "unavailable"]] = None
 
 
 class QuestionOutlineParagraph(BaseModel):

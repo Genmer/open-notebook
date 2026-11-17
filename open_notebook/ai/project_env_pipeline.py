@@ -8,7 +8,7 @@ from api/ — the worker loads commands without the API package.
 import asyncio
 import os
 import re
-from typing import Any, Dict, List, Optional, Type
+from typing import Any, Dict, List, Optional, Tuple, Type
 
 from ai_prompter import Prompter
 from langchain_core.output_parsers.pydantic import PydanticOutputParser
@@ -299,6 +299,60 @@ async def _invoke_json(
                 await asyncio.sleep(RATE_LIMIT_BACKOFF_SECONDS[attempt])
             payload["previous_error"] = f"previous output unusable: {e}"
     return None
+
+
+async def _invoke_text(
+    template: str,
+    data: Dict[str, Any],
+    model_id: Optional[str] = None,
+    max_tokens: int = 4096,
+    on_delta: Optional[Any] = None,
+    on_stage: Optional[Any] = None,
+) -> str:
+    """Plain-text render (no parser/validator/retry) for calls whose product
+    IS the text: same astream skeleton as _invoke_json's on_delta branch —
+    throwaway streaming copy, pacing lock, stage callbacks, hard timeout.
+    Hooks omitted -> byte-identical ainvoke. Empty output raises ValueError;
+    ConfigurationError propagates (caller maps it)."""
+    prompt = Prompter(prompt_template=template).render(data=data)  # type: ignore[arg-type]
+    _emit_stage(on_stage, "waiting")
+    await _pace_llm_calls()
+    prov = await provision_langchain_model_with_info(
+        prompt, model_id, "chat", max_tokens=max_tokens
+    )
+    if on_delta is None:
+        raw = await asyncio.wait_for(
+            prov.langchain_model.ainvoke(prompt),
+            timeout=LLM_CALL_TIMEOUT_SECONDS,
+        )
+        text = _strip_fences(extract_text_content(raw.content)).strip()
+    else:
+        stream_model = prov.langchain_model.model_copy(update={"streaming": True})
+
+        async def _consume_stream() -> str:
+            parts: List[str] = []
+            thinking_sent = False
+            generating_sent = False
+            async for chunk in stream_model.astream(prompt):
+                delta = extract_text_content(chunk.content)
+                if delta:
+                    if not generating_sent:
+                        generating_sent = True
+                        _emit_stage(on_stage, "generating")
+                    parts.append(delta)
+                    on_delta(delta)
+                elif not thinking_sent and not generating_sent:
+                    thinking_sent = True
+                    _emit_stage(on_stage, "thinking")
+            return "".join(parts)
+
+        raw_content = await asyncio.wait_for(
+            _consume_stream(), timeout=LLM_CALL_TIMEOUT_SECONDS
+        )
+        text = _strip_fences(raw_content).strip()
+    if not text:
+        raise ValueError(f"{template} returned empty output")
+    return text
 
 
 # --- evidence + anchors ---
@@ -853,23 +907,26 @@ async def correct_point(
 
 
 async def render_polish(
-    background: str, name: Optional[str] = None, tech_background: Optional[str] = None
+    background: str,
+    name: Optional[str] = None,
+    tech_background: Optional[str] = None,
+    on_delta: Optional[Any] = None,
+    on_stage: Optional[Any] = None,
 ) -> str:
-    prompt = Prompter(prompt_template="project_env/polish").render(
-        data={
-            "background": background,
-            "name": name,
-            "tech_background": tech_background,
-        }
-    )
-    prov = await provision_langchain_model_with_info(
-        prompt, get_light_model(), "chat", max_tokens=4096
-    )
-    raw = await prov.langchain_model.ainvoke(prompt)
-    polished = clean_thinking_content(extract_text_content(raw.content)).strip()
-    if not polished:
+    try:
+        return await _invoke_text(
+            "project_env/polish",
+            {
+                "background": background,
+                "name": name,
+                "tech_background": tech_background,
+            },
+            get_light_model(),
+            on_delta=on_delta,
+            on_stage=on_stage,
+        )
+    except ValueError:
         raise ValueError("polish returned empty output")
-    return polished
 
 
 async def render_generic_paragraph(
@@ -879,20 +936,130 @@ async def render_generic_paragraph(
     source_type: str,
     candidate: Dict[str, Any],
     industry: Optional[str] = None,
+    prompt: Optional[str] = None,
+    on_delta: Optional[Any] = None,
+    on_stage: Optional[Any] = None,
 ) -> str:
     """Stateless generation of the reusable generic paragraph; never persisted
     by this call — the user reviews and saves it via PUT."""
-    prompt = Prompter(prompt_template="project_env/generic_paragraph").render(
+    try:
+        return await _invoke_text(
+            "project_env/generic_paragraph",
+            {
+                "name": name,
+                "period_start": period_start or "",
+                "period_end": period_end or "",
+                "source_type": source_type,
+                "industry": (industry or "").strip(),
+                "fields": [
+                    {"field": field, "text": str(text or "")}
+                    for field, text in candidate.items()
+                    if str(text or "").strip()
+                ],
+                "user_prompt": (prompt or "").strip(),
+            },
+            get_light_model(),
+            on_delta=on_delta,
+            on_stage=on_stage,
+        )
+    except ValueError:
+        raise ValueError("generic paragraph returned empty output")
+
+
+async def render_generic_background(
+    name: str,
+    period_start: Optional[str],
+    period_end: Optional[str],
+    source_type: str,
+    candidate: Dict[str, Any],
+    industry: Optional[str] = None,
+    prompt: Optional[str] = None,
+    on_delta: Optional[Any] = None,
+    on_stage: Optional[Any] = None,
+) -> str:
+    """Stateless generation of the reusable generic background paragraph."""
+    try:
+        return await _invoke_text(
+            "project_env/generic_background",
+            {
+                "name": name,
+                "period_start": period_start or "",
+                "period_end": period_end or "",
+                "source_type": source_type,
+                "industry": (industry or "").strip(),
+                "fields": [
+                    {"field": field, "text": str(text or "")}
+                    for field, text in candidate.items()
+                    if str(text or "").strip()
+                ],
+                "user_prompt": (prompt or "").strip(),
+            },
+            get_light_model(),
+            on_delta=on_delta,
+            on_stage=on_stage,
+        )
+    except ValueError:
+        raise ValueError("generic background returned empty output")
+
+
+async def render_generic_closing(
+    name: str,
+    period_start: Optional[str],
+    period_end: Optional[str],
+    source_type: str,
+    candidate: Dict[str, Any],
+    industry: Optional[str] = None,
+    prompt: Optional[str] = None,
+    on_delta: Optional[Any] = None,
+    on_stage: Optional[Any] = None,
+) -> str:
+    """Stateless generation of the reusable generic closing paragraph."""
+    try:
+        return await _invoke_text(
+            "project_env/generic_closing",
+            {
+                "name": name,
+                "period_start": period_start or "",
+                "period_end": period_end or "",
+                "source_type": source_type,
+                "industry": (industry or "").strip(),
+                "fields": [
+                    {"field": field, "text": str(text or "")}
+                    for field, text in candidate.items()
+                    if str(text or "").strip()
+                ],
+                "user_prompt": (prompt or "").strip(),
+            },
+            get_light_model(),
+            on_delta=on_delta,
+            on_stage=on_stage,
+        )
+    except ValueError:
+        raise ValueError("generic closing returned empty output")
+
+
+async def render_tuning_rewrite(
+    name: str,
+    period_start: Optional[str],
+    period_end: Optional[str],
+    source_type: str,
+    original: str,
+    candidate: Dict[str, Any],
+) -> str:
+    """Structure-only rewrite of tuning_process into the fixed enumeration
+    form (flowchart-parseable). Facts/numbers must come verbatim from the
+    original text; other candidate fields are context only."""
+    prompt = Prompter(prompt_template="project_env/tuning_regenerate").render(
         data={
             "name": name,
             "period_start": period_start or "",
             "period_end": period_end or "",
             "source_type": source_type,
-            "industry": (industry or "").strip(),
+            "original": original,
             "fields": [
                 {"field": field, "text": str(text or "")}
                 for field, text in candidate.items()
-                if str(text or "").strip()
+                if field != "tuning_process" and str(text or "").strip()
             ],
         }
     )
@@ -900,10 +1067,10 @@ async def render_generic_paragraph(
         prompt, get_light_model(), "chat", max_tokens=4096
     )
     raw = await prov.langchain_model.ainvoke(prompt)
-    paragraph = clean_thinking_content(extract_text_content(raw.content)).strip()
-    if not paragraph:
-        raise ValueError("generic paragraph returned empty output")
-    return paragraph
+    text = _strip_fences(extract_text_content(raw.content)).strip()
+    if not text:
+        raise ValueError("tuning rewrite returned empty output")
+    return text
 
 
 class FixedPartsDraft(BaseModel):
@@ -983,9 +1150,18 @@ def prd_seed_has_narrative(prd_seed: Optional[Dict[str, str]]) -> bool:
     )
 
 
-async def parse_prd_draft(prd_text: str) -> Optional[PrdParseDraft]:
+async def parse_prd_draft(
+    prd_text: str,
+    model_id: Optional[str] = None,
+    user_prompt: Optional[str] = None,
+    on_delta: Optional[Any] = None,
+    on_stage: Optional[Any] = None,
+) -> Optional[PrdParseDraft]:
     """Stateless PRD -> candidate-fields extraction; no CallBudget (single
-    call, API-side timeout governs). ConfigurationError propagates."""
+    call, API-side timeout governs). ConfigurationError propagates.
+    model_id 显式指定 > PROJECT_ENV_LIGHT_MODEL > 系统默认（provision 对 None）。
+    user_prompt 为本次解析的辅助提示词（模板内方向性参考）；None 不渲染该段。
+    on_delta/on_stage 透传 _invoke_json：None 保持原 ainvoke 路径。"""
 
     def _validate(parsed: PrdParseDraft) -> str:
         for field in ("period_start", "period_end"):
@@ -996,11 +1172,13 @@ async def parse_prd_draft(prd_text: str) -> Optional[PrdParseDraft]:
 
     parsed = await _invoke_json(
         "project_env/prd_parse",
-        {"prd_text": prd_text},
+        {"prd_text": prd_text, "user_prompt": user_prompt},
         PrdParseDraft,
-        get_light_model(),
+        model_id or get_light_model(),
         max_tokens=8192,
         validator=_validate,
+        on_delta=on_delta,
+        on_stage=on_stage,
     )
     return parsed if isinstance(parsed, PrdParseDraft) else None
 
@@ -1225,6 +1403,324 @@ async def render_route_draft(
         "project_env/draft_from_route", data, MockDraft, None, budget
     )
     return parsed if isinstance(parsed, MockDraft) else None
+
+
+# --- creation flow (创造模式：逐框生成，tech_stack 为结构化卡片) ---
+
+
+class CreationBoxText(BaseModel):
+    text: str
+
+
+class CreationBackground(CreationBoxText):
+    my_role: str = ""
+
+
+class CreationTechCard(BaseModel):
+    name: str
+    version: Optional[str] = None
+    kind: str = "other"
+    description: str = ""
+
+
+class CreationCardsDraft(BaseModel):
+    cards: List[CreationTechCard] = []
+
+
+# 非技术名词的卡片名禁入表（镜像前端 isDisallowedTech 的核心子集）：数据格式/
+# 几何类型/基础类型词不是技术选型，LLM 常拿它们凑数
+DISALLOWED_CARD_NAMES = {
+    # 数据格式与序列化
+    "json",
+    "xml",
+    "geojson",
+    "yaml",
+    "yml",
+    "protobuf",
+    "proto",
+    "csv",
+    "bson",
+    # 几何类型 (GIS / GeoJSON / WKT)
+    "polygon",
+    "multipolygon",
+    "point",
+    "multipoint",
+    "linestring",
+    "multilinestring",
+    "geometry",
+    "geometrycollection",
+    "feature",
+    "featurecollection",
+    # 基础数据类型
+    "string",
+    "integer",
+    "int",
+    "bigdecimal",
+    "bigint",
+    "tinyint",
+    "smallint",
+    "long",
+    "short",
+    "byte",
+    "double",
+    "float",
+    "decimal",
+    "numeric",
+    "boolean",
+    "bool",
+    "char",
+    "varchar",
+    "date",
+    "datetime",
+    "timestamp",
+    # 泛化名词
+    "web api",
+    "webapi",
+    "key",
+    "api",
+    "token",
+    "url",
+    "uri",
+    "http",
+    "https",
+}
+
+CREATION_CARD_KINDS = (
+    "cache",
+    "map",
+    "solver",
+    "model",
+    "database",
+    "framework",
+    "other",
+)
+
+# 首轮卡量上限 / regenerate 增量上限
+CREATION_CARDS_FIRST_MAX = 8
+CREATION_CARDS_REGEN_MAX = 4
+
+
+def _card_dedup_key(name: str) -> str:
+    return re.sub(r"[\s\-_.]+", "", (name or "").lower())
+
+
+def _harden_cards(
+    raw_cards: List[Dict[str, Any]],
+    period_start: str,
+    existing: Optional[List[str]] = None,
+    cap: Optional[int] = None,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """服务端卡片硬化：非法名/禁入名丢弃计数，归一化去重，GA 违例版本降级，
+    era 未达整卡丢弃；off_table 版本保留（对齐 prescreen 哲学）。
+    existing 非空即增量轮（cap 4），否则首轮（cap 8）；cap 显式传入时覆盖。"""
+    if cap is None:
+        cap = CREATION_CARDS_REGEN_MAX if existing else CREATION_CARDS_FIRST_MAX
+    seen = {_card_dedup_key(name) for name in (existing or [])}
+    cards: List[Dict[str, Any]] = []
+    dropped = 0
+    for raw in raw_cards:
+        if len(cards) >= cap:
+            dropped += 1  # clamp 掉的合法卡也计数，让前端可见产出被截断
+            continue
+        name = str(raw.get("name") or "").strip()
+        if not name or not is_valid_tech_name(name):
+            dropped += 1
+            continue
+        lowered = name.lower()
+        if (
+            lowered in DISALLOWED_CARD_NAMES
+            or _card_dedup_key(name) in DISALLOWED_CARD_NAMES
+        ):
+            dropped += 1
+            continue
+        key = _card_dedup_key(name)
+        if key in seen:
+            dropped += 1
+            continue
+        version = str(raw.get("version") or "").strip() or None
+        era = ERA_SPECIFIC_TECHS.get(lowered)
+        if (
+            era
+            and is_month(period_start)
+            and month_index(era) > month_index(period_start)
+        ):
+            dropped += 1  # era 卡整卡丢弃
+            continue
+        if version and is_month(period_start):
+            result = check_ga_ordering(name, version, period_start)
+            if result.get("status") == "fail":
+                version = None  # GA 违例：降级去版本，卡保留
+        kind = str(raw.get("kind") or "other").strip().lower()
+        card = {
+            "name": name,
+            "version": version,
+            "kind": kind if kind in CREATION_CARD_KINDS else "other",
+            # 模板口径 30-80 字；200 截断只防超长滥用
+            "description": str(raw.get("description") or "").strip()[:200],
+        }
+        for passthrough in ("selected", "round"):
+            if passthrough in raw:
+                card[passthrough] = raw[passthrough]
+        seen.add(key)
+        cards.append(card)
+    return cards, dropped
+
+
+def build_creation_ctx(
+    name: Optional[str],
+    keywords: List[str],
+    period_start: Optional[str],
+    period_end: Optional[str],
+    industry: Optional[str],
+    input_source: Optional[Dict[str, Any]],
+    user_prompt: Optional[str] = None,
+) -> Dict[str, Any]:
+    """creation 渲染的通道上下文：kind 决定 LLM 事实来源（keywords 模拟 /
+    prd_seed / real_text 用户手填原文），行业与合法时间窗就地装配。
+    user_prompt 恒置键（空串），模板永不见 undefined。"""
+    source = input_source or {}
+    kind = "prd" if source.get("prd_seed") else str(source.get("kind") or "keywords")
+    resolved_industry = (industry or "").strip() or DEFAULT_INDUSTRY
+    ctx: Dict[str, Any] = {
+        "kind": kind,
+        "keywords": list(keywords or []),
+        "industry": resolved_industry,
+        "industry_hint": industry_hint_for(resolved_industry),
+        "industry_profile": industry_profile_for(resolved_industry),
+        "name": name or "",
+        "period_start": period_start or "",
+        "period_end": period_end or "",
+        **_legal_window_for_template(),
+    }
+    if kind == "prd":
+        ctx["prd_seed"] = source.get("prd_seed") or {}
+    elif kind == "real_text":
+        ctx["fields"] = source.get("fields") or {}
+    ctx["user_prompt"] = str(user_prompt or "").strip()
+    return ctx
+
+
+def _validate_creation_tuning(parsed: CreationBoxText) -> str:
+    text = str(parsed.text or "")
+    if "复测显示" not in text:
+        return "text 必须以「复测显示，…由…降至/提升至…」句收口"
+    markers = [m for m in ("其一", "其二", "其三", "一是", "二是", "三是") if m in text]
+    if len(set(markers)) < 2:
+        return "text 必须用「其一…其二…」或「一是…二是…」枚举至少 2 项调优措施"
+    return ""
+
+
+async def render_creation_background(
+    ctx: Dict[str, Any],
+    on_delta: Optional[Any] = None,
+    on_stage: Optional[Any] = None,
+) -> Optional[CreationBackground]:
+    parsed = await _invoke_json(
+        "project_env/creation/background",
+        dict(ctx),
+        CreationBackground,
+        None,
+        on_delta=on_delta,
+        on_stage=on_stage,
+    )
+    return parsed if isinstance(parsed, CreationBackground) else None
+
+
+async def render_creation_cards(
+    ctx: Dict[str, Any],
+    existing_names: List[str],
+    mode: str,
+    on_delta: Optional[Any] = None,
+    on_stage: Optional[Any] = None,
+) -> Optional[CreationCardsDraft]:
+    data = dict(ctx)
+    data["existing_names"] = list(existing_names or [])
+    data["mode"] = mode
+
+    def _validate(parsed: CreationCardsDraft) -> str:
+        if not parsed.cards:
+            return "cards must not be empty"
+        return ""
+
+    parsed = await _invoke_json(
+        "project_env/creation/tech_cards",
+        data,
+        CreationCardsDraft,
+        None,
+        validator=_validate,
+        on_delta=on_delta,
+        on_stage=on_stage,
+    )
+    return parsed if isinstance(parsed, CreationCardsDraft) else None
+
+
+async def render_creation_paragraph(
+    ctx: Dict[str, Any],
+    cards: List[Dict[str, Any]],
+    on_delta: Optional[Any] = None,
+    on_stage: Optional[Any] = None,
+) -> Optional[CreationBoxText]:
+    data = dict(ctx)
+    data["cards"] = [
+        {
+            "name": str(card.get("name") or ""),
+            "version": str(card.get("version") or ""),
+            "kind": str(card.get("kind") or "other"),
+            "description": str(card.get("description") or ""),
+        }
+        for card in cards
+    ]
+
+    def _validate(parsed: CreationBoxText) -> str:
+        return "" if str(parsed.text or "").strip() else "text is empty"
+
+    parsed = await _invoke_json(
+        "project_env/creation/tech_paragraph",
+        data,
+        CreationBoxText,
+        None,
+        validator=_validate,
+        on_delta=on_delta,
+        on_stage=on_stage,
+    )
+    return parsed if isinstance(parsed, CreationBoxText) else None
+
+
+async def render_creation_tuning(
+    ctx: Dict[str, Any],
+    on_delta: Optional[Any] = None,
+    on_stage: Optional[Any] = None,
+) -> Optional[CreationBoxText]:
+    parsed = await _invoke_json(
+        "project_env/creation/tuning",
+        dict(ctx),
+        CreationBoxText,
+        None,
+        validator=_validate_creation_tuning,
+        on_delta=on_delta,
+        on_stage=on_stage,
+    )
+    return parsed if isinstance(parsed, CreationBoxText) else None
+
+
+async def render_creation_problems(
+    ctx: Dict[str, Any],
+    on_delta: Optional[Any] = None,
+    on_stage: Optional[Any] = None,
+) -> Optional[CreationBoxText]:
+    def _validate(parsed: CreationBoxText) -> str:
+        return "" if str(parsed.text or "").strip() else "text is empty"
+
+    parsed = await _invoke_json(
+        "project_env/creation/problems",
+        dict(ctx),
+        CreationBoxText,
+        None,
+        validator=_validate,
+        on_delta=on_delta,
+        on_stage=on_stage,
+    )
+    return parsed if isinstance(parsed, CreationBoxText) else None
 
 
 async def compress_draft(

@@ -12,7 +12,7 @@ import re
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Coroutine, Dict, List, Optional, TypeVar
 from uuid import uuid4
 
 import content_core as cc
@@ -21,8 +21,28 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from loguru import logger
 
 from api.command_service import CommandService
+from api.llm_progress import (
+    KEEPALIVE_SECONDS,
+    SSE_PING,
+    llm_task_registry,
+    sse_data,
+    sse_response,
+    task_event_stream,
+)
 from api.models import (
+    CreationBoxSaveRequest,
+    CreationCardsRegenerateRequest,
+    CreationCardsRegenerateResponse,
+    CreationFinalizeRequest,
+    CreationGenerateRequest,
+    CreationGenerateResponse,
+    CreationParagraphRequest,
+    CreationParagraphResponse,
+    CreationStatusResponse,
     FixedPartsResponse,
+    GenericBackgroundResponse,
+    GenericClosingResponse,
+    GenericDualResponse,
     GenericParagraphResponse,
     MaterialsStatusResponse,
     MaterialsSubmitRequest,
@@ -43,12 +63,26 @@ from api.models import (
     SuggestClaimRewriteResponse,
     VerificationStatusResponse,
 )
+from api.project_env_service import (
+    apply_prd_content,
+    regenerate_project_env_from_prd,
+    regenerate_project_env_tuning,
+)
 from open_notebook.ai.project_env_pipeline import (
     PRD_SEED_FIELDS,
     _find_verbatim,
+    _harden_cards,
+    build_creation_ctx,
     parse_prd_draft,
     prescreen_point_anchors,
+    render_creation_background,
+    render_creation_cards,
+    render_creation_paragraph,
+    render_creation_problems,
+    render_creation_tuning,
     render_fixed_parts,
+    render_generic_background,
+    render_generic_closing,
     render_generic_paragraph,
     render_polish,
     suggest_rewrite,
@@ -56,6 +90,7 @@ from open_notebook.ai.project_env_pipeline import (
 )
 from open_notebook.database.repository import ensure_record_id, repo_query
 from open_notebook.domain.project_env import (
+    CREATION_STAGES,
     DEFAULT_INDUSTRY,
     TEXT_FIELDS,
     VERIFICATION_TRIGGER_FIELDS,
@@ -68,6 +103,7 @@ from open_notebook.domain.project_env_rules import (
     validate_period,
 )
 from open_notebook.exceptions import (
+    ConfigurationError,
     ConflictError,
     InvalidInputError,
     NotFoundError,
@@ -94,6 +130,24 @@ PRD_ALLOWED_EXTENSIONS = {".txt", ".md", ".pdf", ".docx"}
 # 出长 JSON 的解析实测要 3 分钟以上，600 是下限，别改小
 PRD_PARSE_TIMEOUT_SECONDS = 600
 
+# 创造模式（生成素材流）：逐框 LLM 生成同 prd-parse 的 600s 下限；
+# 文本框长度上限（generic 框收口后即通用段落，随 5000 上限）
+CREATION_GENERATE_TIMEOUT_SECONDS = 600
+CREATION_TEXT_MAX_CHARS = 8000
+CREATION_GENERIC_MAX_CHARS = 5000
+CREATION_REGEN_MAX_ROUNDS = 5
+# 保存/派生段落路径只做卫生过滤不截断用户组合，上限防滥用
+CREATION_CARDS_SAVE_MAX = 32
+# 用户补充提示词上限（generate/regenerate/paragraph/save 四端点共用）
+CREATION_PROMPT_MAX_CHARS = 2000
+# real_text 通道：素材框生成所依据的用户手填原文字段
+CREATION_STAGE_SOURCE_FIELDS = {
+    "background": "background",
+    "tech_stack": "tech_background",
+    "tuning_process": "tuning_process",
+    "problems_solutions": "problems_solutions",
+}
+
 
 def _time_warnings(env: ProjectEnv) -> List[Dict[str, Any]]:
     if not (env.period_start and env.period_end):
@@ -113,13 +167,23 @@ def _env_response(env: ProjectEnv, usage: Dict[str, int]) -> ProjectEnvResponse:
         source_type=env.source_type,
         keywords=env.keywords,
         industry=env.industry,
+        # creation_pending 才带（详情续作引导数已确认框；列表卡片也走同一
+        # 响应，弹窗 env 直接取自列表数据）；其他状态恒空
+        creation_draft=(
+            env.creation_draft or None if env.status == "creation_pending" else None
+        ),
         tech_background=env.tech_background,
         tuning_process=env.tuning_process,
         problems_solutions=env.problems_solutions,
         my_role=env.my_role,
         scale=env.scale,
         generic_paragraph=env.generic_paragraph,
+        generic_background=env.generic_background,
+        generic_closing=env.generic_closing,
+        prd_content=env.prd_content,
+        prd_filename=env.prd_filename,
         draft_content=env.draft_content or None,
+        tech_cards=env.tech_cards or None,
         status=env.status,
         ai_assisted=env.ai_assisted,
         time_adjusted=env.time_adjusted,
@@ -224,7 +288,15 @@ async def get_project_envs(view: str = Query("manage")):
         if view == "selectable":
             envs = [env for env in envs if env.status in ("verified", "needs_review")]
         usage = await _session_usage_by_project_env()
-        return [_env_response(env, usage) for env in envs]
+        rows = [_env_response(env, usage) for env in envs]
+        # 列表从不展示 PRD 正文，剥离省负载；详情端点共用 _env_response 返回全文
+        # draft_content 只对已验证行剥离：草稿抄回主字段仅发生在转已验证分支，
+        # 待复核/mock 环境的正文可能只存在草稿里，剥了弹窗就空了
+        for row in rows:
+            row.prd_content = None
+            if row.status == "verified":
+                row.draft_content = None
+        return rows
     except HTTPException:
         raise
     except OpenNotebookError:
@@ -239,21 +311,81 @@ async def create_project_env(env_data: ProjectEnvCreate):
     try:
         _check_source_type(env_data.source_type)
         _reject_period(env_data.period_start, env_data.period_end, env_data.source_type)
+        defer = env_data.defer_verification
+        # 创造模式：完整信息只由素材框收口（finalize）写入，建行时叙述字段留空；
+        # 填写页各段作为素材初稿种子化进 boxes，避免素材未把关、完整信息已落库
         env = ProjectEnv(
             name=env_data.name.strip(),
-            background=env_data.background,
+            background="" if defer else env_data.background,
             period_start=env_data.period_start,
             period_end=env_data.period_end,
             source_type=env_data.source_type,
             keywords=env_data.keywords or [],
-            tech_background=env_data.tech_background,
-            tuning_process=env_data.tuning_process,
-            problems_solutions=env_data.problems_solutions,
-            my_role=env_data.my_role,
+            tech_background="" if defer else env_data.tech_background,
+            tuning_process="" if defer else env_data.tuning_process,
+            problems_solutions="" if defer else env_data.problems_solutions,
+            my_role=None if defer else env_data.my_role,
             scale=env_data.scale,
-            generic_paragraph=env_data.generic_paragraph,
-            status="pending",
+            generic_paragraph=None if defer else env_data.generic_paragraph,
+            generic_background=None if defer else env_data.generic_background,
+            generic_closing=None if defer else env_data.generic_closing,
+            status="creation_pending" if defer else "pending",
         )
+        if defer:
+            # PRD 导入必须落 prd_seed，否则 _check_creation_channel 拒绝生成素材框
+            prd_seed = (
+                _harden_prd_seed(
+                    {
+                        field: str(getattr(env_data, field) or "")
+                        for field in PRD_SEED_FIELDS
+                    }
+                )
+                if env_data.prd_imported
+                else None
+            )
+            input_source: Dict[str, Any] = {
+                "kind": "prd" if prd_seed else "real_text",
+                "fields": {
+                    field: str(getattr(env_data, field) or "")
+                    for field in PRD_SEED_FIELDS
+                },
+            }
+            if prd_seed:
+                input_source["prd_seed"] = prd_seed
+            # tech_stack 框不种子化：素材形态是卡片+段落，解析叙述经 prd_seed 喂给生成
+            seeded_boxes: Dict[str, Any] = {
+                stage: {"text": text}
+                for field, stage in (
+                    ("background", "background"),
+                    ("tuning_process", "tuning_process"),
+                    ("problems_solutions", "problems_solutions"),
+                )
+                if (text := str(getattr(env_data, field) or "").strip())
+            }
+            bg_seed = str(env_data.generic_background or "").strip()
+            cl_seed = str(env_data.generic_closing or "").strip()
+            legacy_gp = str(env_data.generic_paragraph or "").strip()
+            if bg_seed or cl_seed or legacy_gp:
+                if bg_seed or cl_seed:
+                    combined_text = (
+                        f"{bg_seed}\n\n{cl_seed}".strip()
+                        if (bg_seed and cl_seed)
+                        else (bg_seed or cl_seed)
+                    )
+                    seeded_boxes["generic_paragraph"] = {
+                        "text": combined_text,
+                        "generic_background": bg_seed or None,
+                        "generic_closing": cl_seed or None,
+                    }
+                else:
+                    seeded_boxes["generic_paragraph"] = {"text": legacy_gp}
+            env.creation_draft = {
+                "boxes": seeded_boxes,
+                "my_role": (env_data.my_role or "").strip() or "系统架构师",
+                "input_source": input_source,
+                "regen_rounds": 0,
+            }
+        apply_prd_content(env, env_data.prd_content, env_data.prd_filename)
         # 合并式标记：polish 与 PRD 导入可并存（先例 background_ai_polished）
         ai_assisted: Dict[str, Any] = {}
         if env_data.background_ai_polished:
@@ -267,7 +399,8 @@ async def create_project_env(env_data: ProjectEnvCreate):
         if ai_assisted:
             env.ai_assisted = ai_assisted
         await env.save()
-        await _submit_verification(env, "material")
+        if not env_data.defer_verification:
+            await _submit_verification(env, "material")
         usage = await _session_usage_by_project_env()
         return _env_response(env, usage)
     except HTTPException:
@@ -293,6 +426,15 @@ async def reverify_all():
         skipped: List[SkippedEnv] = []
         for env in envs:
             env_id = str(env.id)
+            # creation_pending 的素材流无后台任务可续跑，导入/批量重验都不
+            # 收口它——skip 并交给创造模式端点自己处理
+            if env.status == "creation_pending":
+                skipped.append(
+                    SkippedEnv(
+                        env_id=env_id, name=env.name, reason_code="creation_pending"
+                    )
+                )
+                continue
             # concurrent-run guard: same predicate as _reject_running_env,
             # skip instead of 409
             if env.status in ("pending", "material_pending"):
@@ -367,6 +509,12 @@ async def update_project_env(env_id: str, env_update: ProjectEnvUpdate):
         originals = {
             field: getattr(env, field) for field in VERIFICATION_TRIGGER_FIELDS
         }
+        # 创造模式守卫用：keywords/industry 虽不触发重验，但改动会釜底抽薪
+        # 进行中的素材流（input_source 依据），一并视为触发字段
+        creation_originals = {
+            field: getattr(env, field)
+            for field in (*VERIFICATION_TRIGGER_FIELDS, "keywords", "industry")
+        }
 
         _check_source_type(update_data.get("source_type"))
         if update_data.get("name"):
@@ -377,6 +525,8 @@ async def update_project_env(env_id: str, env_update: ProjectEnvUpdate):
             "my_role",
             "scale",
             "generic_paragraph",
+            "generic_background",
+            "generic_closing",
         ):
             if field in update_data:
                 setattr(env, field, update_data[field])
@@ -396,6 +546,21 @@ async def update_project_env(env_id: str, env_update: ProjectEnvUpdate):
             getattr(env, field) != originals[field]
             for field in VERIFICATION_TRIGGER_FIELDS
         )
+        if env.tech_background != originals["tech_background"]:
+            # 技术背景被整体改写：结构化卡片与正文不再对应，随之失效
+            env.tech_cards = None
+        if env.status == "creation_pending" and any(
+            getattr(env, field) != creation_originals[field]
+            for field in creation_originals
+        ):
+            # reject before anything persists
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "生成素材流程进行中，验证触发字段不可变更（name 与通用段落除外）",
+                    "reason": "creation_pending",
+                },
+            )
         if trigger_changed:
             # reject before anything persists
             _reject_period(env.period_start, env.period_end, env.source_type)
@@ -454,6 +619,21 @@ def _prd_error(reason: str, message: str) -> HTTPException:
     return HTTPException(status_code=422, detail={"message": message, "reason": reason})
 
 
+PRD_AUX_PROMPT_MAX_CHARS = 2000
+
+
+def _clean_aux_prompt(value: Optional[str]) -> Optional[str]:
+    """辅助提示词归一：strip → 空即 None；>2000 抛 422（须在 LLM 调用前求值）。"""
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > PRD_AUX_PROMPT_MAX_CHARS:
+        raise _prd_error(
+            "prompt_too_long", f"辅助提示词超过 {PRD_AUX_PROMPT_MAX_CHARS} 字符上限"
+        )
+    return cleaned
+
+
 def _harden_prd_seed(seed: Optional[Dict[str, str]]) -> Optional[Dict[str, str]]:
     """键白名单五叙述字段；值 str 化 + strip + 各 ≤4000 字符；丢空值；
     空 dict → None。"""
@@ -469,10 +649,54 @@ def _harden_prd_seed(seed: Optional[Dict[str, str]]) -> Optional[Dict[str, str]]
 async def prd_parse(
     text: Optional[str] = Form(None),
     file: Optional[UploadFile] = File(None),
+    model_id: Optional[str] = Form(None),
+    aux_prompt: Optional[str] = Form(None),
 ):
     """Stateless PRD -> candidate-fields parse (paste text OR file, not both).
     Nothing persists: the temp file lives only for extraction and the draft
-    only travels back to the preview UI."""
+    only travels back to the preview UI. model_id 仅影响本次识别，
+    不传走 PROJECT_ENV_LIGHT_MODEL / 系统默认。aux_prompt 为本次解析的
+    辅助提示词（会话内存态、不持久化，随解析请求受控注入模板）。"""
+    prepared = await _prepare_prd_text(text, file)
+    resolved_model_id = (model_id or "").strip() or None
+    cleaned_aux_prompt = _clean_aux_prompt(aux_prompt)
+    try:
+        parsed = await asyncio.wait_for(
+            parse_prd_draft(
+                prepared["prd_text"],
+                model_id=resolved_model_id,
+                user_prompt=cleaned_aux_prompt,
+            ),
+            timeout=PRD_PARSE_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail={"reason": "model_timeout"})
+    except ConfigurationError as e:
+        # 全局 handler 会把 detail 序列化成纯字符串，这里本地转结构化 reason
+        raise _prd_error(
+            "model_not_configured", "模型未配置或不可用，请在 管理→模型 中配置后重试"
+        ) from e
+    if parsed is None:
+        raise HTTPException(status_code=502, detail={"reason": "model_error"})
+
+    draft, omitted = _harden_prd_draft(parsed)
+    return PrdParseResponse(
+        draft=draft,
+        omitted=omitted,
+        input_truncated=prepared["input_truncated"],
+        extracted_chars=prepared["extracted_chars"],
+        prd_content=prepared["prd_text"],
+        prd_filename=prepared["prd_filename"],
+    )
+
+
+async def _prepare_prd_text(
+    text: Optional[str], file: Optional[UploadFile]
+) -> Dict[str, Any]:
+    """prd-parse 入参校验 + 文件抽取 + 头部截断（同步/流式两端点共用）。
+
+    返回 {prd_text, input_truncated, extracted_chars, prd_filename}；7 种
+    输入问题以 _prd_error(422) 抛出（流端点因此天然在流开始前报错）。"""
     pasted = (text or "").strip()
     has_text = bool(pasted)
     has_file = file is not None and bool(file.filename)
@@ -530,17 +754,16 @@ async def prd_parse(
     input_truncated = extracted_chars > PRD_INPUT_MAX_CHARS
     if input_truncated:
         prd_text = prd_text[:PRD_INPUT_MAX_CHARS]
+    return {
+        "prd_text": prd_text,
+        "input_truncated": input_truncated,
+        "extracted_chars": extracted_chars,
+        "prd_filename": file.filename if file else None,
+    }
 
-    try:
-        parsed = await asyncio.wait_for(
-            parse_prd_draft(prd_text), timeout=PRD_PARSE_TIMEOUT_SECONDS
-        )
-    except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail={"reason": "model_timeout"})
-    if parsed is None:
-        raise HTTPException(status_code=502, detail={"reason": "model_error"})
 
-    # 服务端硬化：LLM 输出不可信，长度/格式/去重全部重算；omitted 从空值推导
+def _harden_prd_draft(parsed: Any) -> tuple[PrdParseDraft, List[str]]:
+    """服务端硬化：LLM 输出不可信，长度/格式/去重全部重算；omitted 从空值推导。"""
     keywords: List[str] = []
     for raw in parsed.keywords:
         value = str(raw).strip()
@@ -579,12 +802,7 @@ async def prd_parse(
         )
         if not (draft.keywords if field == "keywords" else getattr(draft, field))
     ]
-    return PrdParseResponse(
-        draft=draft,
-        omitted=omitted,
-        input_truncated=input_truncated,
-        extracted_chars=extracted_chars,
-    )
+    return draft, omitted
 
 
 @router.post(
@@ -594,15 +812,18 @@ async def mock_generate(request: MockGenerateRequest):
     """Create a mock env from keywords and submit the mock pipeline job. The
     narrative fields are generated by the job; the row starts blank.
     flow="materials" swaps the job for candidate generation (素材/路线候选),
-    landing the env in material_ready for the user to pick from. prd_seed
+    landing the env in material_ready for the user to pick from. flow="creation"
+    (生成素材) submits no job at all: the env sits in creation_pending until the
+    user walks the box-by-box creation endpoints and finalizes. prd_seed
     (PRD 导入通道) forces the direct flow: the seed only lives in the job
-    input, never on the row."""
+    input, never on the row — except under flow=creation, where it persists
+    into creation_draft.input_source."""
     try:
-        if request.flow not in ("direct", "materials"):
+        if request.flow not in ("direct", "materials", "creation"):
             raise HTTPException(
                 status_code=422,
                 detail={
-                    "message": "flow 必须是 direct 或 materials",
+                    "message": "flow 必须是 direct、materials 或 creation",
                     "reason": "invalid_flow",
                 },
             )
@@ -638,16 +859,36 @@ async def mock_generate(request: MockGenerateRequest):
             keywords=request.keywords,
             industry=(request.industry or "").strip() or DEFAULT_INDUSTRY,
             tech_background="",
-            status="material_pending" if request.flow == "materials" else "pending",
+            status=(
+                "material_pending"
+                if request.flow == "materials"
+                else "creation_pending"
+                if request.flow == "creation"
+                else "pending"
+            ),
         )
+        if request.flow == "creation":
+            input_source: Dict[str, Any] = {"kind": "prd" if prd_seed else "keywords"}
+            if prd_seed:
+                input_source["prd_seed"] = prd_seed
+            env.creation_draft = {
+                "boxes": {},
+                "my_role": "",
+                "input_source": input_source,
+                "regen_rounds": 0,
+            }
+        apply_prd_content(env, request.prd_content, request.prd_filename)
         if prd_seed:
             env.ai_assisted = {
                 "prd_import": True,
                 "prd_imported_at": datetime.now(timezone.utc).isoformat(),
             }
         await env.save()
+        job_id: Optional[str]
         if request.flow == "materials":
             job_id = await _submit_materials_job(env)
+        elif request.flow == "creation":
+            job_id = None  # 素材框生成走同步 creation 端点，无后台任务
         else:
             job_id = await _submit_verification(env, "mock", prd_seed)
         return MockGenerateResponse(id=str(env.id), job_id=job_id)
@@ -679,6 +920,145 @@ async def polish_background(request: PolishBackgroundRequest):
     except Exception as e:
         logger.error(f"Error polishing background: {e}")
         raise HTTPException(status_code=500, detail=f"Error polishing background: {e}")
+
+
+# 无状态流（断连即取消）的 SSE 骨架：渲染任务由 SSE 生成器持有，客户端断开
+# 时 Starlette 取消生成器 → finally 取消在途模型调用（ruankao_questions 同款）。
+# build_render(put_delta, put_stage, put_final)：业务协程用前两者透传增量，
+# 用 put_final 发唯一终帧（complete/error）——骨架只管保序与关闭。
+async def _stateless_llm_stream(build_render: Any) -> Any:
+    queue: asyncio.Queue = asyncio.Queue()
+
+    async def _run() -> None:
+        def _put_delta(delta: str) -> None:
+            queue.put_nowait({"type": "delta", "content": delta})
+
+        def _put_stage(stage: str) -> None:
+            queue.put_nowait({"type": "stage", "stage": stage})
+
+        def _put_final(event: Dict[str, Any]) -> None:
+            queue.put_nowait(event)
+
+        try:
+            await build_render(_put_delta, _put_stage, _put_final)
+        except asyncio.CancelledError:
+            raise  # 客户端断开：向上传播，无事可报
+        finally:
+            queue.put_nowait(None)
+
+    async def event_stream():
+        queue.put_nowait({"type": "stage", "stage": "preparing"})
+        task = asyncio.create_task(_run())
+        try:
+            while True:
+                try:
+                    item = await asyncio.wait_for(
+                        queue.get(), timeout=KEEPALIVE_SECONDS
+                    )
+                except asyncio.TimeoutError:
+                    yield SSE_PING
+                    continue
+                if item is None:
+                    break
+                yield sse_data(item)
+        finally:
+            task.cancel()
+
+    return sse_response(event_stream())
+
+
+@router.post("/project-envs/prd-parse/stream")
+async def prd_parse_stream(
+    text: Optional[str] = Form(None),
+    file: Optional[UploadFile] = File(None),
+    model_id: Optional[str] = Form(None),
+    aux_prompt: Optional[str] = Form(None),
+):
+    """prd-parse 的 SSE 孪生端点：stage（preparing/waiting/thinking/generating）
+    → delta → complete（result=同步端点 PrdParseResponse 同形）或 error
+    （model_timeout/model_error/model_not_configured）。输入校验（含
+    prompt_too_long，流开始前以普通 JSON 报错）；无状态、断连即取消。"""
+    prepared = await _prepare_prd_text(text, file)
+    resolved_model_id = (model_id or "").strip() or None
+    cleaned_aux_prompt = _clean_aux_prompt(aux_prompt)
+
+    async def _build_render(put_delta: Any, put_stage: Any, put_final: Any) -> None:
+        try:
+            parsed = await asyncio.wait_for(
+                parse_prd_draft(
+                    prepared["prd_text"],
+                    model_id=resolved_model_id,
+                    user_prompt=cleaned_aux_prompt,
+                    on_delta=put_delta,
+                    on_stage=put_stage,
+                ),
+                timeout=PRD_PARSE_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            put_final({"type": "error", "reason": "model_timeout"})
+            return
+        except ConfigurationError as e:
+            logger.warning(f"PRD stream parse not configured: {e}")
+            put_final(
+                {
+                    "type": "error",
+                    "reason": "model_not_configured",
+                    "message": "模型未配置或不可用，请在 管理→模型 中配置后重试",
+                }
+            )
+            return
+        if parsed is None:
+            put_final({"type": "error", "reason": "model_error"})
+            return
+        draft, omitted = _harden_prd_draft(parsed)
+        response = PrdParseResponse(
+            draft=draft,
+            omitted=omitted,
+            input_truncated=prepared["input_truncated"],
+            extracted_chars=prepared["extracted_chars"],
+            prd_content=prepared["prd_text"],
+            prd_filename=prepared["prd_filename"],
+        )
+        put_final({"type": "complete", "result": response.model_dump()})
+
+    return await _stateless_llm_stream(_build_render)
+
+
+@router.post("/project-envs/polish-background/stream")
+async def polish_background_stream(request: PolishBackgroundRequest):
+    """polish-background 的 SSE 孪生端点：事件语法与 prd-parse/stream 一致；
+    complete.result=PolishBackgroundResponse；空输出→error model_error。
+    无状态、断连即取消。"""
+
+    async def _build_render(put_delta: Any, put_stage: Any, put_final: Any) -> None:
+        try:
+            polished = await render_polish(
+                background=request.background,
+                name=request.name,
+                tech_background=request.tech_background,
+                on_delta=put_delta,
+                on_stage=put_stage,
+            )
+        except asyncio.TimeoutError:
+            put_final({"type": "error", "reason": "model_timeout"})
+            return
+        except ConfigurationError as e:
+            logger.warning(f"Polish stream not configured: {e}")
+            put_final(
+                {
+                    "type": "error",
+                    "reason": "model_not_configured",
+                    "message": "模型未配置或不可用，请在 管理→模型 中配置后重试",
+                }
+            )
+            return
+        except ValueError as e:
+            logger.warning(f"Polish stream failed: {e}")
+            put_final({"type": "error", "reason": "model_error"})
+            return
+        put_final({"type": "complete", "result": {"polished": polished}})
+
+    return await _stateless_llm_stream(_build_render)
 
 
 async def _latest_run(env_id: str) -> Optional[Dict[str, Any]]:
@@ -773,7 +1153,16 @@ def _progress_age(env: Optional[Dict[str, Any]]) -> Optional[timedelta]:
 
 def _reject_running_env(env: ProjectEnv) -> None:
     """409 while a fenced run (verification or materials generation) is live.
-    An over-age run is an orphan: the caller cancels its job and proceeds."""
+    An over-age run is an orphan: the caller cancels its job and proceeds.
+    creation_pending 无后台任务，不走龄期逃逸——直接 409。"""
+    if env.status == "creation_pending":
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "生成素材流程尚未收口，请先在创造模式中完成或删除该环境",
+                "reason": "creation_pending",
+            },
+        )
     if env.status not in ("pending", "material_pending"):
         return
     age = _progress_age(env.verification_progress)
@@ -848,6 +1237,8 @@ async def regenerate_mock(env_id: str):
         env.draft_content = None
         env.verified_snapshot = None
         env.materials_selection = None
+        # 整体重写技术背景：结构化卡片随之失效（与素材选择同理）
+        env.tech_cards = None
         for field in (
             "background",
             "tech_background",
@@ -867,6 +1258,71 @@ async def regenerate_mock(env_id: str):
     except Exception as e:
         logger.error(f"Error regenerating project env {env_id}: {e}")
         raise HTTPException(status_code=500, detail=f"Error regenerating: {e}")
+
+
+@router.post(
+    "/project-envs/{env_id}/regenerate-from-prd", response_model=ReverifyResponse
+)
+async def regenerate_from_prd(env_id: str):
+    """Regenerate a project environment from its stored PRD original content.
+    Re-parses the PRD, updates candidate fields/seed, and submits verification."""
+    try:
+        env = await _get_env_or_404(env_id)
+        if not (env.prd_content or "").strip():
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "message": "无 PRD 原稿，无法重新生成",
+                    "reason": "no_prd_content",
+                },
+            )
+        _reject_running_env(env)
+        job_id = await regenerate_project_env_from_prd(
+            env=env,
+            submit_verification_fn=_submit_verification,
+            cancel_active_job_fn=_cancel_active_job,
+        )
+        return ReverifyResponse(job_id=job_id)
+    except HTTPException:
+        raise
+    except OpenNotebookError:
+        raise
+    except Exception as e:
+        logger.error(f"Error regenerating from PRD for {env_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Error regenerating from PRD: {e}")
+
+
+@router.post(
+    "/project-envs/{env_id}/regenerate-tuning", response_model=ReverifyResponse
+)
+async def regenerate_tuning(env_id: str):
+    """Rewrite tuning_process into the fixed enumeration structure (facts and
+    numbers preserved), then submit verification. Works without stored PRD
+    content — the self-heal path for envs created before PRD persistence."""
+    try:
+        env = await _get_env_or_404(env_id)
+        if not str(env.text_for("tuning_process") or "").strip():
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "message": "调优过程为空，无文本可重写",
+                    "reason": "no_tuning_text",
+                },
+            )
+        _reject_running_env(env)
+        job_id = await regenerate_project_env_tuning(
+            env=env,
+            submit_verification_fn=_submit_verification,
+            cancel_active_job_fn=_cancel_active_job,
+        )
+        return ReverifyResponse(job_id=job_id)
+    except HTTPException:
+        raise
+    except OpenNotebookError:
+        raise
+    except Exception as e:
+        logger.error(f"Error regenerating tuning for {env_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Error regenerating tuning: {e}")
 
 
 # --- materials step (素材生成：候选 store 与用户选择) ---
@@ -1066,6 +1522,1020 @@ async def submit_materials(env_id: str, request: MaterialsSubmitRequest):
         raise HTTPException(
             status_code=500, detail=f"Error submitting materials selection: {e}"
         )
+
+
+# --- creation flow (创造模式：逐框生成/编辑/保存，收口进验证管线) ---
+
+
+def _creation_error(
+    message: str, reason: str, status_code: int = 422, **extra: Any
+) -> HTTPException:
+    detail: Dict[str, Any] = {"message": message, "reason": reason}
+    detail.update(extra)
+    return HTTPException(status_code=status_code, detail=detail)
+
+
+def _clean_creation_prompt(value: Optional[str]) -> Optional[str]:
+    """strip → 空 None；超上限 422（四端点共用的入参清洗）。"""
+    prompt = str(value or "").strip()
+    if not prompt:
+        return None
+    if len(prompt) > CREATION_PROMPT_MAX_CHARS:
+        raise _creation_error(
+            f"提示词超过 {CREATION_PROMPT_MAX_CHARS} 字符上限", "prompt_too_long"
+        )
+    return prompt
+
+
+def _creation_draft(env: ProjectEnv) -> Dict[str, Any]:
+    """creation_draft 副本（补齐缺省键）；调用方改完赋回 env.creation_draft。"""
+    draft = dict(env.creation_draft or {})
+    draft.setdefault("boxes", {})
+    draft.setdefault("my_role", "")
+    draft.setdefault("regen_rounds", 0)
+    return draft
+
+
+def _require_creation_env(env: ProjectEnv) -> Dict[str, Any]:
+    if env.status != "creation_pending":
+        raise _creation_error(
+            "该环境不在生成素材流程中",
+            "not_in_creation",
+            status_code=409,
+        )
+    return _creation_draft(env)
+
+
+def _check_creation_channel(env: ProjectEnv, draft: Dict[str, Any], stage: str) -> None:
+    source = draft.get("input_source") or {}
+    kind = "prd" if source.get("prd_seed") else str(source.get("kind") or "keywords")
+    if kind == "keywords" and not (env.keywords or []):
+        raise _creation_error("关键词为空，无法生成素材框", "no_keywords")
+    if kind == "prd" and not (source.get("prd_seed") or {}):
+        raise _creation_error("PRD 种子缺失，无法生成素材框", "no_prd_seed")
+    if kind == "real_text":
+        field = CREATION_STAGE_SOURCE_FIELDS.get(stage, "")
+        text = str(((source.get("fields") or {}).get(field)) or "").strip()
+        if field and not text:
+            raise _creation_error(
+                "该素材框对应的用户原文为空，无法生成", "no_source_text"
+            )
+
+
+def _creation_existing_context(draft: Dict[str, Any], stage: str) -> Dict[str, str]:
+    """排重注入：其余素材框已定的可用文本（text，tech_stack 取 paragraph）。"""
+    context: Dict[str, str] = {}
+    for name, box in (draft.get("boxes") or {}).items():
+        if name == stage or not isinstance(box, dict):
+            continue
+        text = str(box.get("text") or box.get("paragraph") or "").strip()
+        if text:
+            context[str(name)] = text
+    return context
+
+
+def _creation_render_ctx(
+    env: ProjectEnv,
+    draft: Dict[str, Any],
+    stage: str,
+    user_prompt: Optional[str] = None,
+) -> Dict[str, Any]:
+    ctx = build_creation_ctx(
+        name=env.name,
+        keywords=list(env.keywords or []),
+        period_start=env.period_start,
+        period_end=env.period_end,
+        industry=env.industry,
+        input_source=draft.get("input_source"),
+        user_prompt=user_prompt,
+    )
+    existing = _creation_existing_context(draft, stage)
+    if existing:
+        ctx["existing_context"] = existing
+    return ctx
+
+
+def _creation_candidate(env: ProjectEnv, draft: Dict[str, Any]) -> Dict[str, Any]:
+    """第五框（通用开头结尾）的事实来源：已确认素材框拼装。"""
+    boxes = draft.get("boxes") or {}
+    return {
+        "background": (boxes.get("background") or {}).get("text"),
+        "tech_background": (boxes.get("tech_stack") or {}).get("paragraph"),
+        "tuning_process": (boxes.get("tuning_process") or {}).get("text"),
+        "problems_solutions": (boxes.get("problems_solutions") or {}).get("text"),
+        "my_role": draft.get("my_role"),
+        "scale": None,
+    }
+
+
+_CreationBoxT = TypeVar("_CreationBoxT")
+
+
+async def _render_creation_box(
+    box_coro: Coroutine[Any, Any, Optional[_CreationBoxT]],
+) -> _CreationBoxT:
+    try:
+        box = await asyncio.wait_for(
+            box_coro, timeout=CREATION_GENERATE_TIMEOUT_SECONDS
+        )
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail={"reason": "model_timeout"})
+    if box is None:
+        raise HTTPException(status_code=502, detail={"reason": "model_error"})
+    return box
+
+
+# --- LLM 任务注册表（创造模式素材框：切框/关向导后台续跑） ---
+
+
+def _creation_task_key(env_id: str, stage: str) -> str:
+    return f"creation:{env_id}:{stage}"
+
+
+def _reject_creation_task_running(env_id: str, stage: str) -> None:
+    """同步端点守卫：同框任一动作在途 → 409（不同动作用不同 action 名复用）。"""
+    if llm_task_registry.running_action(_creation_task_key(env_id, stage)):
+        raise _creation_error(
+            "该素材框正在生成中", "generation_in_progress", status_code=409
+        )
+
+
+def _reject_any_creation_task_running(env_id: str) -> None:
+    """finalize 守卫：任一框在途 → 409（收口不能吞掉后台生成结果）。"""
+    if llm_task_registry.list_running(f"creation:{env_id}:"):
+        raise _creation_error(
+            "仍有素材框在生成中，无法收口", "generation_in_progress", status_code=409
+        )
+
+
+_creation_env_locks: Dict[str, asyncio.Lock] = {}
+
+
+def _creation_env_lock(env_id: str) -> asyncio.Lock:
+    """同 env 的 creation_draft 读改写段互斥：整对象 last-write-wins，
+    后台任务落库/用户 save/finalize 交错 save 会互相抹掉对方刚写入的框。"""
+    lock = _creation_env_locks.get(env_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _creation_env_locks[env_id] = lock
+    return lock
+
+
+def _creation_http_detail(exc: HTTPException) -> Dict[str, Any]:
+    detail = exc.detail
+    if isinstance(detail, dict):
+        return detail
+    return {"reason": "model_error", "message": str(detail)}
+
+
+async def _creation_task_body(
+    entry: Any, env_id: str, render: Coroutine[Any, Any, Any], persist: Any
+) -> None:
+    """注册表任务体：runner（钩子→注册表事件）→ 成功后重新取 env 落库 →
+    emit_complete；HTTPException→emit_error(detail.reason)；NotFound/
+    Timeout/其余异常各自映射。落库=已生成未确认（重建 box dict，天然去掉
+    confirmed_at）。"""
+    try:
+        response = await render
+        # persist 段持锁并重取 env：锁外 render 期的旧快照不带进锁内写，
+        # 与用户 save/finalize 的读改写互斥
+        async with _creation_env_lock(env_id):
+            env = await ProjectEnv.get(env_id)
+            await persist(env, response)
+        entry.emit_complete(response.model_dump())
+    except HTTPException as e:
+        detail = _creation_http_detail(e)
+        entry.emit_error(
+            str(detail.get("reason") or "model_error"), detail.get("message")
+        )
+    except NotFoundError:
+        entry.emit_error("not_found", "项目环境不存在")
+    except (asyncio.TimeoutError, TimeoutError):
+        entry.emit_error("model_timeout")
+    except ConfigurationError as e:
+        entry.emit_error("model_not_configured", str(e))
+    except Exception as e:
+        logger.error(f"Creation stream task {entry.key} failed: {e}")
+        entry.emit_error("model_error", str(e))
+
+
+@router.get("/project-envs/{env_id}/creation", response_model=CreationStatusResponse)
+async def get_creation_status(env_id: str):
+    """creation_draft store for the box-by-box wizard (断点续作读回)。
+    running_stages：注册表在途的素材框名（前端据此重挂续看进度）。"""
+    try:
+        env = await _get_env_or_404(env_id)
+        running = [
+            key.removeprefix(f"creation:{env_id}:")
+            for key in llm_task_registry.list_running(f"creation:{env_id}:")
+        ]
+        return CreationStatusResponse(
+            status=env.status,
+            creation_draft=env.creation_draft or None,
+            running_stages=running,
+        )
+    except HTTPException:
+        raise
+    except OpenNotebookError:
+        raise
+    except Exception as e:
+        logger.error(f"Error fetching creation status for {env_id}: {e}")
+        raise HTTPException(
+            status_code=500, detail=f"Error fetching creation status: {e}"
+        )
+
+
+async def _generate_creation_tech_stack(
+    env: ProjectEnv,
+    ctx: Dict[str, Any],
+    on_delta: Optional[Any] = None,
+    on_stage: Optional[Any] = None,
+) -> CreationGenerateResponse:
+    cards_draft = await _render_creation_box(
+        render_creation_cards(ctx, [], "normal", on_delta=on_delta, on_stage=on_stage)
+    )
+    cards, dropped = _harden_cards(
+        [card.model_dump() for card in cards_draft.cards], env.period_start or ""
+    )
+    for card in cards:
+        card["selected"] = True
+        card["round"] = 0
+    paragraph_box = await _render_creation_box(
+        render_creation_paragraph(ctx, cards, on_delta=on_delta, on_stage=on_stage)
+    )
+    return CreationGenerateResponse(
+        stage="tech_stack",
+        cards=cards,
+        paragraph=paragraph_box.text.strip(),
+        dropped=dropped,
+    )
+
+
+async def _generate_creation_generic(
+    env: ProjectEnv,
+    draft: Dict[str, Any],
+    prompt: Optional[str] = None,
+    on_delta: Optional[Any] = None,
+    on_stage: Optional[Any] = None,
+    target: Optional[str] = "all",
+) -> CreationGenerateResponse:
+    candidate = _creation_candidate(env, draft)
+    if not any(str(text or "").strip() for text in candidate.values()):
+        raise _creation_error("素材框尚未确认，无法生成通用开头结尾", "no_material")
+    target_mode = (target or "all").strip().lower()
+    if target_mode not in ("all", "background", "closing"):
+        target_mode = "all"
+    try:
+        if target_mode == "background":
+            bg = await asyncio.wait_for(
+                render_generic_background(
+                    name=env.name,
+                    period_start=env.period_start,
+                    period_end=env.period_end,
+                    source_type=env.source_type,
+                    candidate=candidate,
+                    industry=env.industry,
+                    prompt=prompt,
+                    on_delta=on_delta,
+                    on_stage=on_stage,
+                ),
+                timeout=CREATION_GENERATE_TIMEOUT_SECONDS,
+            )
+            return CreationGenerateResponse(
+                stage="generic_paragraph",
+                generic_background=bg,
+                text=bg,
+            )
+        elif target_mode == "closing":
+            cl = await asyncio.wait_for(
+                render_generic_closing(
+                    name=env.name,
+                    period_start=env.period_start,
+                    period_end=env.period_end,
+                    source_type=env.source_type,
+                    candidate=candidate,
+                    industry=env.industry,
+                    prompt=prompt,
+                    on_delta=on_delta,
+                    on_stage=on_stage,
+                ),
+                timeout=CREATION_GENERATE_TIMEOUT_SECONDS,
+            )
+            return CreationGenerateResponse(
+                stage="generic_paragraph",
+                generic_closing=cl,
+                text=cl,
+            )
+        else:
+            bg = await asyncio.wait_for(
+                render_generic_background(
+                    name=env.name,
+                    period_start=env.period_start,
+                    period_end=env.period_end,
+                    source_type=env.source_type,
+                    candidate=candidate,
+                    industry=env.industry,
+                    prompt=prompt,
+                    on_delta=on_delta,
+                    on_stage=on_stage,
+                ),
+                timeout=CREATION_GENERATE_TIMEOUT_SECONDS,
+            )
+            cl = await asyncio.wait_for(
+                render_generic_closing(
+                    name=env.name,
+                    period_start=env.period_start,
+                    period_end=env.period_end,
+                    source_type=env.source_type,
+                    candidate=candidate,
+                    industry=env.industry,
+                    prompt=prompt,
+                    on_delta=on_delta,
+                    on_stage=on_stage,
+                ),
+                timeout=CREATION_GENERATE_TIMEOUT_SECONDS,
+            )
+            combined = f"{bg}\n\n{cl}".strip()
+            return CreationGenerateResponse(
+                stage="generic_paragraph",
+                generic_background=bg,
+                generic_closing=cl,
+                text=combined,
+            )
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail={"reason": "model_timeout"})
+    except ValueError:
+        raise HTTPException(status_code=502, detail={"reason": "model_error"})
+
+
+async def _run_creation_generate(
+    env: ProjectEnv,
+    draft: Dict[str, Any],
+    stage: str,
+    prompt: Optional[str],
+    on_delta: Optional[Any] = None,
+    on_stage: Optional[Any] = None,
+    target: Optional[str] = "all",
+) -> CreationGenerateResponse:
+    """单框生成 runner（同步/流式共用主体；同步不传钩子=原路径）。"""
+    if stage == "generic_paragraph":
+        return await _generate_creation_generic(
+            env, draft, prompt, on_delta, on_stage, target=target
+        )
+    _check_creation_channel(env, draft, stage)
+    ctx = _creation_render_ctx(env, draft, stage, user_prompt=prompt)
+    if stage == "background":
+        box = await _render_creation_box(
+            render_creation_background(ctx, on_delta=on_delta, on_stage=on_stage)
+        )
+        result = CreationGenerateResponse(stage=stage, text=box.text.strip())
+        if ctx["kind"] in ("keywords", "prd"):
+            result.my_role = box.my_role.strip()
+        return result
+    if stage == "tech_stack":
+        return await _generate_creation_tech_stack(env, ctx, on_delta, on_stage)
+    if stage == "tuning_process":
+        tuning_box = await _render_creation_box(
+            render_creation_tuning(ctx, on_delta=on_delta, on_stage=on_stage)
+        )
+        return CreationGenerateResponse(stage=stage, text=tuning_box.text.strip())
+    problems_box = await _render_creation_box(
+        render_creation_problems(ctx, on_delta=on_delta, on_stage=on_stage)
+    )
+    return CreationGenerateResponse(stage=stage, text=problems_box.text.strip())
+
+
+@router.post(
+    "/project-envs/{env_id}/creation/{stage}/generate",
+    response_model=CreationGenerateResponse,
+)
+async def generate_creation_box(
+    env_id: str, stage: str, request: Optional[CreationGenerateRequest] = None
+):
+    """Stateless single-box draft（不落库）：用户编辑后经 save 确认。
+    request 可选（无 body 兼容旧调用方），prompt 仅影响本次生成。"""
+    try:
+        env = await _get_env_or_404(env_id)
+        if stage not in CREATION_STAGES:
+            raise _creation_error("stage 必须是五个素材框之一", "invalid_stage")
+        # fail-fast：prompt 超限先于 409 状态守卫报错
+        prompt = _clean_creation_prompt(request.prompt if request else None)
+        target = (
+            (request.target if request and request.target else "all").strip().lower()
+        )
+        draft = _require_creation_env(env)
+        _reject_creation_task_running(env_id, stage)
+        return await _run_creation_generate(env, draft, stage, prompt, target=target)
+    except HTTPException:
+        raise
+    except OpenNotebookError:
+        raise
+    except Exception as e:
+        logger.error(f"Error generating creation box {stage} for {env_id}: {e}")
+        raise HTTPException(
+            status_code=500, detail=f"Error generating creation box: {e}"
+        )
+
+
+async def _run_creation_regenerate(
+    env: ProjectEnv,
+    draft: Dict[str, Any],
+    mode: str,
+    prompt: Optional[str],
+    next_round: int,
+    on_delta: Optional[Any] = None,
+    on_stage: Optional[Any] = None,
+) -> CreationCardsRegenerateResponse:
+    """补卡/换血 runner（同步/流式共用主体）。next_round=本次成功后的轮次
+    值（两侧都是成功才计入），新卡 round 标记与 rounds_used 都用它。"""
+    ctx = _creation_render_ctx(env, draft, "tech_stack", user_prompt=prompt)
+    stored_cards = list(
+        ((draft.get("boxes") or {}).get("tech_stack") or {}).get("cards") or []
+    )
+    if not stored_cards:
+        # 无存量卡：等同首次 generate（normal 全量）
+        cards_draft = await _render_creation_box(
+            render_creation_cards(
+                ctx, [], "normal", on_delta=on_delta, on_stage=on_stage
+            )
+        )
+        cards, dropped = _harden_cards(
+            [card.model_dump() for card in cards_draft.cards],
+            env.period_start or "",
+        )
+        for card in cards:
+            card["selected"] = True
+            card["round"] = 0
+        paragraph_box = await _render_creation_box(
+            render_creation_paragraph(ctx, cards, on_delta=on_delta, on_stage=on_stage)
+        )
+        return CreationCardsRegenerateResponse(
+            cards=cards,
+            paragraph=paragraph_box.text.strip(),
+            dropped=dropped,
+            rounds_used=next_round,
+        )
+
+    existing_names = [str(card.get("name") or "") for card in stored_cards]
+    cards_draft = await _render_creation_box(
+        render_creation_cards(
+            ctx, existing_names, mode, on_delta=on_delta, on_stage=on_stage
+        )
+    )
+    new_cards, dropped = _harden_cards(
+        [card.model_dump() for card in cards_draft.cards],
+        env.period_start or "",
+        existing=existing_names,
+    )
+    for card in new_cards:
+        card["selected"] = True
+        card["round"] = next_round
+    cards = stored_cards + new_cards
+    paragraph: Optional[str] = None
+    if mode == "polish":
+        selected = [card for card in cards if card.get("selected", True)]
+        paragraph_box = await _render_creation_box(
+            render_creation_paragraph(
+                ctx, selected, on_delta=on_delta, on_stage=on_stage
+            )
+        )
+        paragraph = paragraph_box.text.strip()
+    return CreationCardsRegenerateResponse(
+        cards=cards,
+        paragraph=paragraph,
+        dropped=dropped,
+        rounds_used=next_round,
+    )
+
+
+def _check_creation_regen_budget(draft: Dict[str, Any]) -> int:
+    """上限检查前置；返回本次成功后的轮次值。"""
+    rounds = int(draft.get("regen_rounds") or 0)
+    if rounds >= CREATION_REGEN_MAX_ROUNDS:
+        raise _creation_error(
+            f"重生成次数已达上限（{CREATION_REGEN_MAX_ROUNDS} 次）",
+            "regen_rounds_exceeded",
+        )
+    return rounds + 1
+
+
+@router.post(
+    "/project-envs/{env_id}/creation/tech_stack/regenerate",
+    response_model=CreationCardsRegenerateResponse,
+)
+async def regenerate_creation_tech_stack(
+    env_id: str, request: CreationCardsRegenerateRequest
+):
+    """more=增量补卡（≤4 张新卡，round 标记高亮）；polish=换血（≤4 张 +
+    覆盖全部选中卡的新 paragraph）。存量卡不动。"""
+    try:
+        env = await _get_env_or_404(env_id)
+        if request.mode not in ("more", "polish"):
+            raise _creation_error("mode 必须是 more 或 polish", "invalid_mode")
+        # fail-fast：prompt 超限先于 409 状态守卫报错（对齐 generate）
+        prompt = _clean_creation_prompt(request.prompt)
+        draft = _require_creation_env(env)
+        _check_creation_channel(env, draft, "tech_stack")
+        next_round = _check_creation_regen_budget(draft)
+        _reject_creation_task_running(env_id, "tech_stack")
+        response = await _run_creation_regenerate(
+            env, draft, request.mode, prompt, next_round
+        )
+        # 成功才计数（ADR-023）：失败/超时不扣轮次；随结果一次 save 落
+        # regen_rounds，锁内重取 env 避免整对象写回归并期间落库的其他框
+        async with _creation_env_lock(env_id):
+            env2 = await _get_env_or_404(env_id)
+            draft2 = _creation_draft(env2)
+            draft2["regen_rounds"] = next_round
+            env2.creation_draft = draft2
+            await env2.save()
+        return response
+    except HTTPException:
+        raise
+    except OpenNotebookError:
+        raise
+    except Exception as e:
+        logger.error(f"Error regenerating creation tech stack for {env_id}: {e}")
+        raise HTTPException(
+            status_code=500, detail=f"Error regenerating creation tech stack: {e}"
+        )
+
+
+async def _run_creation_paragraph(
+    env: ProjectEnv,
+    draft: Dict[str, Any],
+    cards: List[Dict[str, Any]],
+    prompt: Optional[str],
+    on_delta: Optional[Any] = None,
+    on_stage: Optional[Any] = None,
+) -> CreationParagraphResponse:
+    """描述段落派生 runner：cards 已由调用端 harden。"""
+    ctx = _creation_render_ctx(env, draft, "tech_stack", user_prompt=prompt)
+    paragraph_box = await _render_creation_box(
+        render_creation_paragraph(ctx, cards, on_delta=on_delta, on_stage=on_stage)
+    )
+    return CreationParagraphResponse(paragraph=paragraph_box.text.strip())
+
+
+def _harden_paragraph_request_cards(
+    env: ProjectEnv, request: CreationParagraphRequest
+) -> List[Dict[str, Any]]:
+    cards, _dropped = _harden_cards(
+        list(request.cards or []),
+        env.period_start or "",
+        cap=CREATION_CARDS_SAVE_MAX,
+    )
+    if not cards:
+        raise _creation_error("至少需要一张有效技术栈卡片", "no_cards")
+    return cards
+
+
+@router.post(
+    "/project-envs/{env_id}/creation/tech_stack/paragraph",
+    response_model=CreationParagraphResponse,
+)
+async def generate_creation_tech_paragraph(
+    env_id: str, request: CreationParagraphRequest
+):
+    """描述段落由选中卡片派生：换选卡片后单独重出段落。"""
+    try:
+        env = await _get_env_or_404(env_id)
+        # fail-fast：prompt 超限先于 409 状态守卫报错（对齐 generate）
+        prompt = _clean_creation_prompt(request.prompt)
+        draft = _require_creation_env(env)
+        _check_creation_channel(env, draft, "tech_stack")
+        cards = _harden_paragraph_request_cards(env, request)
+        _reject_creation_task_running(env_id, "tech_stack")
+        return await _run_creation_paragraph(env, draft, cards, prompt)
+    except HTTPException:
+        raise
+    except OpenNotebookError:
+        raise
+    except Exception as e:
+        logger.error(f"Error generating creation tech paragraph for {env_id}: {e}")
+        raise HTTPException(
+            status_code=500, detail=f"Error generating creation tech paragraph: {e}"
+        )
+
+
+def _reject_creation_conflict(env_id: str, stage: str, action: str) -> None:
+    """注册表异 action 在途 → 409（同 action 在途已在端点里提前返回回放流）。"""
+    running = llm_task_registry.running_action(_creation_task_key(env_id, stage))
+    if running is not None and running != action:
+        raise _creation_error(
+            "该素材框正在生成中", "generation_in_progress", status_code=409
+        )
+
+
+def _attach_creation_stream(env_id: str, stage: str) -> Any:
+    """attach_only=true 的公共分支：在途（任意 action）→回放流；否则 409。"""
+    entry = llm_task_registry.attach(_creation_task_key(env_id, stage))
+    if entry is None:
+        raise _creation_error(
+            "该素材框当前没有生成中的任务", "not_running", status_code=409
+        )
+    return sse_response(task_event_stream(entry))
+
+
+@router.post("/project-envs/{env_id}/creation/{stage}/generate/stream")
+async def generate_creation_box_stream(
+    env_id: str,
+    stage: str,
+    request: Optional[CreationGenerateRequest] = None,
+    attach_only: bool = Query(False),
+):
+    """generate 的 SSE 孪生端点（事件语法：begin/stage/delta/complete|error，
+    complete.result=同步端点响应同形）。任务由注册表持有：断连不取消，
+    服务端跑完落库为已生成未确认（重建 box dict 去掉 confirmed_at）——与
+    ruankao 流的断连取消语义刻意相反。"""
+    env = await _get_env_or_404(env_id)
+    key = _creation_task_key(env_id, stage)
+    if attach_only:
+        return _attach_creation_stream(env_id, stage)
+    # 同 action 在途 → 直接 attach 回放（忽略 body）
+    if llm_task_registry.running_action(key) == "generate":
+        attached = llm_task_registry.attach(key)
+        assert attached is not None
+        return sse_response(task_event_stream(attached))
+    # 全部校验在任务启动前（普通 JSON 错误）
+    if stage not in CREATION_STAGES:
+        raise _creation_error("stage 必须是五个素材框之一", "invalid_stage")
+    prompt = _clean_creation_prompt(request.prompt if request else None)
+    target = (request.target if request and request.target else "all").strip().lower()
+    draft = _require_creation_env(env)
+    if stage != "generic_paragraph":
+        _check_creation_channel(env, draft, stage)
+    _reject_creation_conflict(env_id, stage, "generate")
+
+    async def _persist(env2: ProjectEnv, response: CreationGenerateResponse) -> None:
+        draft2 = _creation_draft(env2)
+        boxes = dict(draft2.get("boxes") or {})
+        if stage == "tech_stack":
+            boxes["tech_stack"] = {
+                "cards": response.cards or [],
+                "paragraph": response.paragraph or "",
+            }
+        elif stage == "generic_paragraph":
+            old_box = dict(boxes.get("generic_paragraph") or {})
+            bg = response.generic_background or old_box.get("generic_background") or ""
+            cl = response.generic_closing or old_box.get("generic_closing") or ""
+            combined_text = (
+                f"{bg}\n\n{cl}".strip()
+                if (bg and cl)
+                else (bg or cl or response.text or old_box.get("text") or "")
+            )
+            boxes["generic_paragraph"] = {
+                "text": combined_text,
+                "generic_background": bg or None,
+                "generic_closing": cl or None,
+                **({"prompt": prompt} if prompt else {}),
+            }
+        else:
+            boxes[stage] = {
+                "text": response.text or "",
+                **({"prompt": prompt} if prompt else {}),
+            }
+        draft2["boxes"] = boxes
+        if stage == "background" and response.my_role:
+            draft2["my_role"] = response.my_role.strip()[:4000]
+        env2.creation_draft = draft2
+        await env2.save()
+
+    def _factory(entry: Any) -> Coroutine[Any, Any, None]:
+        async def _task() -> None:
+            entry.emit_stage("preparing")
+            await _creation_task_body(
+                entry,
+                env_id,
+                _run_creation_generate(
+                    env,
+                    draft,
+                    stage,
+                    prompt,
+                    on_delta=entry.emit_delta,
+                    on_stage=entry.emit_stage,
+                    target=target,
+                ),
+                _persist,
+            )
+
+        return _task()
+
+    entry = llm_task_registry.start(key, "generate", _factory)
+    return sse_response(task_event_stream(entry))
+
+
+@router.post("/project-envs/{env_id}/creation/tech_stack/regenerate/stream")
+async def regenerate_creation_tech_stack_stream(
+    env_id: str,
+    request: CreationCardsRegenerateRequest,
+    attach_only: bool = Query(False),
+):
+    """补卡/换血的 SSE 孪生端点；regen_rounds 成功才计数（增量并入成功落库
+    的同一次 env.save，上限检查仍前置）。断连不取消。"""
+    env = await _get_env_or_404(env_id)
+    key = _creation_task_key(env_id, "tech_stack")
+    action = f"regenerate:{request.mode}"
+    if attach_only:
+        return _attach_creation_stream(env_id, "tech_stack")
+    if llm_task_registry.running_action(key) == action:
+        attached = llm_task_registry.attach(key)
+        assert attached is not None
+        return sse_response(task_event_stream(attached))
+    if request.mode not in ("more", "polish"):
+        raise _creation_error("mode 必须是 more 或 polish", "invalid_mode")
+    prompt = _clean_creation_prompt(request.prompt)
+    draft = _require_creation_env(env)
+    _check_creation_channel(env, draft, "tech_stack")
+    next_round = _check_creation_regen_budget(draft)
+    _reject_creation_conflict(env_id, "tech_stack", action)
+
+    async def _persist(
+        env2: ProjectEnv, response: CreationCardsRegenerateResponse
+    ) -> None:
+        draft2 = _creation_draft(env2)
+        boxes = dict(draft2.get("boxes") or {})
+        old_box = boxes.get("tech_stack") or {}
+        # more 模式不动段落（response.paragraph 为 None 时沿用存量）
+        paragraph = (
+            response.paragraph
+            if response.paragraph is not None
+            else str(old_box.get("paragraph") or "")
+        )
+        boxes["tech_stack"] = {"cards": response.cards, "paragraph": paragraph}
+        draft2["boxes"] = boxes
+        draft2["regen_rounds"] = next_round
+        env2.creation_draft = draft2
+        await env2.save()
+
+    def _factory(entry: Any) -> Coroutine[Any, Any, None]:
+        async def _task() -> None:
+            entry.emit_stage("preparing")
+            await _creation_task_body(
+                entry,
+                env_id,
+                _run_creation_regenerate(
+                    env,
+                    draft,
+                    request.mode,
+                    prompt,
+                    next_round,
+                    on_delta=entry.emit_delta,
+                    on_stage=entry.emit_stage,
+                ),
+                _persist,
+            )
+
+        return _task()
+
+    entry = llm_task_registry.start(key, action, _factory)
+    return sse_response(task_event_stream(entry))
+
+
+@router.post("/project-envs/{env_id}/creation/tech_stack/paragraph/stream")
+async def generate_creation_tech_paragraph_stream(
+    env_id: str,
+    request: CreationParagraphRequest,
+    attach_only: bool = Query(False),
+):
+    """段落派生的 SSE 孪生端点；落库 cards=harden 后的请求卡（即用户当前
+    选中集）。断连不取消。"""
+    env = await _get_env_or_404(env_id)
+    key = _creation_task_key(env_id, "tech_stack")
+    if attach_only:
+        return _attach_creation_stream(env_id, "tech_stack")
+    if llm_task_registry.running_action(key) == "paragraph":
+        attached = llm_task_registry.attach(key)
+        assert attached is not None
+        return sse_response(task_event_stream(attached))
+    prompt = _clean_creation_prompt(request.prompt)
+    draft = _require_creation_env(env)
+    _check_creation_channel(env, draft, "tech_stack")
+    cards = _harden_paragraph_request_cards(env, request)
+    _reject_creation_conflict(env_id, "tech_stack", "paragraph")
+
+    async def _persist(env2: ProjectEnv, response: CreationParagraphResponse) -> None:
+        draft2 = _creation_draft(env2)
+        boxes = dict(draft2.get("boxes") or {})
+        boxes["tech_stack"] = {"cards": cards, "paragraph": response.paragraph}
+        draft2["boxes"] = boxes
+        env2.creation_draft = draft2
+        await env2.save()
+
+    def _factory(entry: Any) -> Coroutine[Any, Any, None]:
+        async def _task() -> None:
+            entry.emit_stage("preparing")
+            await _creation_task_body(
+                entry,
+                env_id,
+                _run_creation_paragraph(
+                    env,
+                    draft,
+                    cards,
+                    prompt,
+                    on_delta=entry.emit_delta,
+                    on_stage=entry.emit_stage,
+                ),
+                _persist,
+            )
+
+        return _task()
+
+    entry = llm_task_registry.start(key, "paragraph", _factory)
+    return sse_response(task_event_stream(entry))
+
+
+@router.post(
+    "/project-envs/{env_id}/creation/{stage}/save",
+    response_model=CreationStatusResponse,
+)
+async def save_creation_box(env_id: str, stage: str, request: CreationBoxSaveRequest):
+    """确认一个素材框：写入 creation_draft.boxes[stage].confirmed_at。"""
+    try:
+        if stage not in CREATION_STAGES:
+            raise _creation_error("stage 必须是五个素材框之一", "invalid_stage")
+        prompt = _clean_creation_prompt(request.prompt)
+        # 同框生成在途时不可保存：后台任务随后落库会覆盖这次确认。
+        # 守卫先于锁——任务 persist 持锁窗口内直接 409，不排队等锁
+        _reject_creation_task_running(env_id, stage)
+        # creation_draft 整对象 last-write-wins：get→改→save 全程持锁，
+        # 与后台任务落库/finalize 互斥
+        async with _creation_env_lock(env_id):
+            env = await _get_env_or_404(env_id)
+            draft = _require_creation_env(env)
+            boxes = dict(draft.get("boxes") or {})
+            confirmed_at = datetime.now(timezone.utc).isoformat()
+            if stage == "tech_stack":
+                cards, _dropped = _harden_cards(
+                    list(request.cards or []),
+                    env.period_start or "",
+                    cap=CREATION_CARDS_SAVE_MAX,
+                )
+                if not [card for card in cards if card.get("selected", True)]:
+                    raise _creation_error("至少选中一张技术栈卡片", "no_selected")
+                paragraph = str(request.paragraph or "").strip()
+                if not paragraph:
+                    raise _creation_error("技术背景描述段落不能为空", "empty_paragraph")
+                if len(paragraph) > CREATION_TEXT_MAX_CHARS:
+                    raise _creation_error(
+                        f"描述段落超过 {CREATION_TEXT_MAX_CHARS} 字符上限",
+                        "text_too_long",
+                    )
+                boxes["tech_stack"] = {
+                    "cards": cards,
+                    "paragraph": paragraph,
+                    "confirmed_at": confirmed_at,
+                    # 不传/空白=清除旧值：box dict 整体重建，输入即真相
+                    **({"prompt": prompt} if prompt else {}),
+                }
+            elif stage == "generic_paragraph" and (
+                request.generic_background is not None
+                or request.generic_closing is not None
+            ):
+                bg = str(request.generic_background or "").strip()
+                cl = str(request.generic_closing or "").strip()
+                if not bg or not cl:
+                    raise _creation_error("素材框内容不能为空", "empty_text")
+                if (
+                    len(bg) > CREATION_GENERIC_MAX_CHARS
+                    or len(cl) > CREATION_GENERIC_MAX_CHARS
+                ):
+                    raise _creation_error(
+                        f"素材框内容超过 {CREATION_GENERIC_MAX_CHARS} 字符上限",
+                        "text_too_long",
+                    )
+                combined_text = f"{bg}\n\n{cl}".strip()
+                boxes["generic_paragraph"] = {
+                    "text": combined_text,
+                    "generic_background": bg,
+                    "generic_closing": cl,
+                    "confirmed_at": confirmed_at,
+                    **({"prompt": prompt} if prompt else {}),
+                }
+            else:
+                text = str(request.text or "").strip()
+                if not text:
+                    raise _creation_error("素材框内容不能为空", "empty_text")
+                limit = (
+                    CREATION_GENERIC_MAX_CHARS
+                    if stage == "generic_paragraph"
+                    else CREATION_TEXT_MAX_CHARS
+                )
+                if len(text) > limit:
+                    raise _creation_error(
+                        f"素材框内容超过 {limit} 字符上限", "text_too_long"
+                    )
+                boxes[stage] = {
+                    "text": text,
+                    "confirmed_at": confirmed_at,
+                    # 不传/空白=清除旧值：box dict 整体重建，输入即真相
+                    **({"prompt": prompt} if prompt else {}),
+                }
+                if stage == "background":
+                    my_role = str(request.my_role or "").strip()
+                    if my_role:
+                        draft["my_role"] = my_role[:4000]
+            draft["boxes"] = boxes
+            env.creation_draft = draft
+            await env.save()
+            return CreationStatusResponse(
+                status=env.status, creation_draft=env.creation_draft
+            )
+    except HTTPException:
+        raise
+    except OpenNotebookError:
+        raise
+    except Exception as e:
+        logger.error(f"Error saving creation box {stage} for {env_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Error saving creation box: {e}")
+
+
+@router.post(
+    "/project-envs/{env_id}/creation/finalize", response_model=ReverifyResponse
+)
+async def finalize_creation(env_id: str, request: CreationFinalizeRequest):
+    """收口：五框齐 → 写 draft_content(mock)/主字段(real) + tech_cards +
+    generic_paragraph，清中间态，进既有验证管线。"""
+    try:
+        # 任一框在途时不可收口：后台任务的落库会写回已被清掉的 creation_draft。
+        # 守卫先于锁——任务 persist 持锁窗口内直接 409，不排队等锁
+        _reject_any_creation_task_running(env_id)
+        # 主字段写入与 creation_draft 清空同一次 save：get→写→save 持锁，
+        # 与后台任务落库/用户 save 互斥
+        async with _creation_env_lock(env_id):
+            env = await _get_env_or_404(env_id)
+            draft = _require_creation_env(env)
+            boxes = draft.get("boxes") or {}
+            missing = [
+                stage
+                for stage in CREATION_STAGES
+                if not (boxes.get(stage) or {}).get("confirmed_at")
+            ]
+            if missing:
+                raise _creation_error(
+                    "仍有素材框未确认，无法收口", "boxes_incomplete", missing=missing
+                )
+            now = datetime.now(timezone.utc).isoformat()
+            my_role = (request.my_role or "").strip() or str(
+                draft.get("my_role") or ""
+            ).strip()
+            background = str((boxes.get("background") or {}).get("text") or "")
+            tech_background = str(
+                (boxes.get("tech_stack") or {}).get("paragraph") or ""
+            )
+            tuning = str((boxes.get("tuning_process") or {}).get("text") or "")
+            problems = str((boxes.get("problems_solutions") or {}).get("text") or "")
+            selected_cards = [
+                card
+                for card in ((boxes.get("tech_stack") or {}).get("cards") or [])
+                if card.get("selected", True)
+            ]
+            if env.source_type == "mock":
+                env.draft_content = {
+                    "background": background,
+                    "tech_background": tech_background,
+                    "tuning_process": tuning,
+                    "problems_solutions": problems,
+                    "my_role": my_role,
+                }
+            else:
+                env.background = background
+                env.tech_background = tech_background
+                env.tuning_process = tuning
+                env.problems_solutions = problems
+                env.my_role = my_role or None
+            gp_box = dict(boxes.get("generic_paragraph") or {})
+            bg = gp_box.get("generic_background")
+            cl = gp_box.get("generic_closing")
+            legacy_text = gp_box.get("text")
+            env.generic_background = bg or None
+            env.generic_closing = cl or None
+            env.generic_paragraph = (
+                f"{bg}\n\n{cl}".strip()
+                if (bg and cl)
+                else (str(legacy_text or "").strip() or None)
+            )
+            env.tech_cards = {"items": selected_cards, "generated_at": now}
+            # 清中间态但保留 input_source（PRD 种子/用户原文可回看）
+            env.creation_draft = {
+                "input_source": draft.get("input_source"),
+                "finalized_at": now,
+            }
+            env.status = "pending"
+            env.pending_claims = None
+            env.verified_snapshot = None
+            await env.save()
+        job_id = await _submit_verification(
+            env, "mock" if env.source_type == "mock" else "material"
+        )
+        return ReverifyResponse(job_id=job_id)
+    except HTTPException:
+        raise
+    except OpenNotebookError:
+        raise
+    except Exception as e:
+        logger.error(f"Error finalizing creation for {env_id}: {e}")
+        raise HTTPException(status_code=500, detail=f"Error finalizing creation: {e}")
 
 
 def _find_point(run: Dict[str, Any], point_id: str) -> Dict[str, Any]:
@@ -1435,6 +2905,155 @@ async def generate_generic_paragraph(env_id: str):
         logger.error(f"Error generating generic paragraph for {env_id}: {e}")
         raise HTTPException(
             status_code=500, detail=f"Error generating generic paragraph: {e}"
+        )
+
+
+@router.post(
+    "/project-envs/{env_id}/generic-background/generate",
+    response_model=GenericBackgroundResponse,
+)
+async def generate_generic_background(env_id: str):
+    """Stateless AI draft of the generic background (开头); never persisted."""
+    try:
+        env = await _get_env_or_404(env_id)
+        candidate = env.candidate_fields()
+        if not any(str(text or "").strip() for text in candidate.values()):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "message": "项目素材为空，无法生成通用背景",
+                    "reason": "no_material",
+                },
+            )
+        try:
+            bg = await asyncio.wait_for(
+                render_generic_background(
+                    name=env.name,
+                    period_start=env.period_start,
+                    period_end=env.period_end,
+                    source_type=env.source_type,
+                    candidate=candidate,
+                    industry=env.industry,
+                ),
+                timeout=SUGGEST_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            raise HTTPException(status_code=504, detail={"reason": "model_timeout"})
+        except ValueError as e:
+            logger.warning(f"Generic background generation failed for {env_id}: {e}")
+            raise HTTPException(status_code=502, detail={"reason": "model_error"})
+        return GenericBackgroundResponse(generic_background=bg)
+    except HTTPException:
+        raise
+    except OpenNotebookError:
+        raise
+    except Exception as e:
+        logger.error(f"Error generating generic background for {env_id}: {e}")
+        raise HTTPException(
+            status_code=500, detail=f"Error generating generic background: {e}"
+        )
+
+
+@router.post(
+    "/project-envs/{env_id}/generic-closing/generate",
+    response_model=GenericClosingResponse,
+)
+async def generate_generic_closing(env_id: str):
+    """Stateless AI draft of the generic closing (结尾/反思); never persisted."""
+    try:
+        env = await _get_env_or_404(env_id)
+        candidate = env.candidate_fields()
+        if not any(str(text or "").strip() for text in candidate.values()):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "message": "项目素材为空，无法生成通用结尾",
+                    "reason": "no_material",
+                },
+            )
+        try:
+            cl = await asyncio.wait_for(
+                render_generic_closing(
+                    name=env.name,
+                    period_start=env.period_start,
+                    period_end=env.period_end,
+                    source_type=env.source_type,
+                    candidate=candidate,
+                    industry=env.industry,
+                ),
+                timeout=SUGGEST_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            raise HTTPException(status_code=504, detail={"reason": "model_timeout"})
+        except ValueError as e:
+            logger.warning(f"Generic closing generation failed for {env_id}: {e}")
+            raise HTTPException(status_code=502, detail={"reason": "model_error"})
+        return GenericClosingResponse(generic_closing=cl)
+    except HTTPException:
+        raise
+    except OpenNotebookError:
+        raise
+    except Exception as e:
+        logger.error(f"Error generating generic closing for {env_id}: {e}")
+        raise HTTPException(
+            status_code=500, detail=f"Error generating generic closing: {e}"
+        )
+
+
+@router.post(
+    "/project-envs/{env_id}/generic-dual/generate",
+    response_model=GenericDualResponse,
+)
+async def generate_generic_dual(env_id: str):
+    """Stateless AI draft of both generic background and generic closing; never persisted."""
+    try:
+        env = await _get_env_or_404(env_id)
+        candidate = env.candidate_fields()
+        if not any(str(text or "").strip() for text in candidate.values()):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "message": "项目素材为空，无法生成通用双段",
+                    "reason": "no_material",
+                },
+            )
+        try:
+            bg = await asyncio.wait_for(
+                render_generic_background(
+                    name=env.name,
+                    period_start=env.period_start,
+                    period_end=env.period_end,
+                    source_type=env.source_type,
+                    candidate=candidate,
+                    industry=env.industry,
+                ),
+                timeout=SUGGEST_TIMEOUT_SECONDS,
+            )
+            cl = await asyncio.wait_for(
+                render_generic_closing(
+                    name=env.name,
+                    period_start=env.period_start,
+                    period_end=env.period_end,
+                    source_type=env.source_type,
+                    candidate=candidate,
+                    industry=env.industry,
+                ),
+                timeout=SUGGEST_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            raise HTTPException(status_code=504, detail={"reason": "model_timeout"})
+        except ValueError as e:
+            logger.warning(f"Generic dual generation failed for {env_id}: {e}")
+            raise HTTPException(status_code=502, detail={"reason": "model_error"})
+        return GenericDualResponse(generic_background=bg, generic_closing=cl)
+    except HTTPException:
+        raise
+    except OpenNotebookError:
+        raise
+    except Exception as e:
+        logger.error(f"Error generating generic dual for {env_id}: {e}")
+        raise HTTPException(
+            status_code=500, detail=f"Error generating generic dual: {e}"
         )
 
 

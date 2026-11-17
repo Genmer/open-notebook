@@ -22,7 +22,7 @@ from open_notebook.domain.base import ObjectModel
 from open_notebook.exceptions import DatabaseOperationError, InvalidInputError
 
 ANNOTATION_COLORS = ("gold", "fern", "plum", "slate", "clay")
-LINE_STYLES = ("wavy", "straight")
+LINE_STYLES = ("wavy", "straight", "mark")  # mark = 荧光笔底色（论文工作台）
 DISPLAY_POSITIONS = ("hover", "inline", "margin", "overview")
 BODY_MAX_CHARS = 4000
 QUOTE_MAX_CHARS = 5000

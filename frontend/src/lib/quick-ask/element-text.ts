@@ -26,8 +26,12 @@ export function extractElementText(el: HTMLElement): string {
   return text.slice(0, MAX_ELEMENT_TEXT_CHARS)
 }
 
-/** 拾取芯片上的短标签：`tag · 首行文本`（超长截断）。 */
+/** 拾取芯片上的短标签：段卡等 data-quick-ask-label 容器优先，否则 `tag · 首行文本`。 */
 export function describeElement(el: HTMLElement): string {
+  const sectionLabel = el
+    .closest('[data-quick-ask-label]')
+    ?.getAttribute('data-quick-ask-label')
+  if (sectionLabel) return sectionLabel
   const tag = el.tagName.toLowerCase()
   const firstLine = collapseWhitespace(el.innerText || el.textContent || '')
     .split('\n')[0]

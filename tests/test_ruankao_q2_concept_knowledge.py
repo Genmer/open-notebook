@@ -64,8 +64,9 @@ class TestResolveConceptKnowledge:
             patch(WEB_SEARCH, new_callable=AsyncMock) as search,
             patch(REPO_CREATE, new_callable=AsyncMock) as create,
         ):
-            text = await pipeline.resolve_concept_knowledge(TITLE, "问题二")
+            text, status = await pipeline.resolve_concept_knowledge(TITLE, "问题二")
 
+        assert status == "cache"
         assert "缓存里的概念定义" in text
         assert "要点一；要点二" in text
         search.assert_not_awaited()
@@ -80,13 +81,14 @@ class TestResolveConceptKnowledge:
             ) as search,
             patch(REPO_CREATE, new_callable=AsyncMock, return_value=[{}]) as create,
         ):
-            text = await pipeline.resolve_concept_knowledge(TITLE, "问题二")
+            text, status = await pipeline.resolve_concept_knowledge(TITLE, "问题二")
 
-        assert text is not None
+        assert status == "web"
         assert "权威联网核验参考" in text
         assert "微服务架构是将单一应用拆分为一组小服务的架构风格。" in text
         search.assert_awaited_once()
         create.assert_awaited_once()
+        assert create.await_args is not None
         table, data = create.await_args.args
         assert table == "ruankao_concept_cache"
         assert data["name"] == CONCEPT_KEY
@@ -96,17 +98,20 @@ class TestResolveConceptKnowledge:
         assert data["source"] == "web:https://kb.example/msa"
 
     @pytest.mark.asyncio
-    async def test_should_return_none_when_cache_and_web_both_fail(self):
+    async def test_should_report_unavailable_when_cache_and_web_both_fail(self):
         with (
             patch(
                 REPO_QUERY, new_callable=AsyncMock, side_effect=RuntimeError("db down")
             ),
             patch(WEB_SEARCH, new_callable=AsyncMock, return_value=[]),
         ):
-            assert await pipeline.resolve_concept_knowledge(TITLE, "问题二") is None
+            text, status = await pipeline.resolve_concept_knowledge(TITLE, "问题二")
+
+        assert status == "unavailable"
+        assert text == ""
 
     @pytest.mark.asyncio
-    async def test_should_return_none_when_web_search_raises(self):
+    async def test_should_report_unavailable_when_web_search_raises(self):
         with (
             patch(REPO_QUERY, new_callable=AsyncMock, return_value=[]),
             patch(
@@ -115,7 +120,10 @@ class TestResolveConceptKnowledge:
                 side_effect=RuntimeError("network down"),
             ),
         ):
-            assert await pipeline.resolve_concept_knowledge(TITLE, "问题二") is None
+            text, status = await pipeline.resolve_concept_knowledge(TITLE, "问题二")
+
+        assert status == "unavailable"
+        assert text == ""
 
 
 class TestRenderQuestionQ2PointsInjection:
@@ -169,6 +177,7 @@ class TestRenderQuestionQ2PointsInjection:
         assert "缓存里的概念定义" in data["note"]
         assert "model_essay" not in repr(data).lower()
         assert result["framework"] == "分层展开"
+        assert result["concept_verification"] == "cache"
 
     @pytest.mark.asyncio
     async def test_should_keep_note_untouched_when_concept_unresolved(self):
@@ -178,11 +187,12 @@ class TestRenderQuestionQ2PointsInjection:
             patch(WEB_SEARCH, new_callable=AsyncMock, return_value=[]),
             patch(INVOKE_JSON, self._fake_invoke(captured)),
         ):
-            await pipeline.render_question_q2_points(
+            result = await pipeline.render_question_q2_points(
                 title=TITLE, year="2025", domain="系统架构设计师", note="考生备注"
             )
 
         assert captured["data"]["note"] == "考生备注"
+        assert result["concept_verification"] == "unavailable"
 
     @pytest.mark.asyncio
     async def test_should_still_render_when_concept_lookup_raises(self):
@@ -203,4 +213,5 @@ class TestRenderQuestionQ2PointsInjection:
             )
 
         assert result["framework"] == "分层展开"
+        assert result["concept_verification"] == "unavailable"
         assert captured["data"]["note"] == ""

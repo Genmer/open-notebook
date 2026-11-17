@@ -218,7 +218,7 @@ describe('MaterialSelectionStep', () => {
     fireEvent.click(screen.getByTestId('candidates-retry'))
     expect(generateMutate).toHaveBeenCalledWith('env:1')
 
-    fireEvent.click(screen.getByText('projectEnvs.skipMaterials'))
+    fireEvent.click(screen.getByText('projectEnvs.createAndVerify'))
     expect(regenerateMutate).toHaveBeenCalledWith('env:1', expect.anything())
   })
 

@@ -210,7 +210,8 @@ describe('VerificationPanel', () => {
     const onCancel = vi.fn()
     render(<VerificationPanel envId="env:1" onCancel={onCancel} />)
 
-    expect(screen.getByText('40%')).toBeDefined()
+    // 百分比行现在带本地秒表后缀（40% · 3s），只钉百分比本身
+    expect(screen.getByText(/40%/)).toBeDefined()
     expect(screen.getByText('projectEnvs.stageVerifying')).toBeDefined()
 
     fireEvent.click(screen.getByText('projectEnvs.cancelVerify'))

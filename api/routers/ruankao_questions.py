@@ -119,6 +119,7 @@ def _wrap_result(kind: str, result: Dict[str, Any]) -> QuestionGenerateResponse:
             framework=result["framework"],
             points=[QuestionQ2Point(**point) for point in result["points"]],
             outline_hint=result["outline_hint"],
+            concept_verification=result.get("concept_verification"),
         )
     return OutlineResult(
         paragraphs=[
@@ -186,6 +187,7 @@ async def generate_question_workbench(
                     framework=result["framework"],
                     points=[QuestionQ2Point(**point) for point in result["points"]],
                     outline_hint=result["outline_hint"],
+                    concept_verification=result.get("concept_verification"),
                 )
             result = await asyncio.wait_for(
                 render_question_outline(

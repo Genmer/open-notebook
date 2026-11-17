@@ -63,6 +63,8 @@ export interface SourceListResponse {
   status?: string
   processing_info?: Record<string, unknown>
   embedding_status?: string | null
+  // True when the 软考 essay rule engine recognizes the full text
+  is_essay?: boolean
 }
 
 export interface SourceDetailResponse extends SourceListResponse {
@@ -241,6 +243,7 @@ export interface CreateSourceRequest {
   url?: string
   file_path?: string
   content?: string
+  text_format?: 'txt' | 'md'
   title?: string
   transformations?: string[]
   embed?: boolean
@@ -270,6 +273,7 @@ export interface APIError {
 // ProjectEnvResponse family in api/models.py.
 export type ProjectEnvSourceType = 'real' | 'mock'
 export type ProjectEnvStatus =
+  | 'creation_pending'
   | 'pending'
   | 'material_pending'
   | 'material_ready'
@@ -320,9 +324,17 @@ export interface ProjectEnv {
   my_role: string | null
   scale: string | null
   generic_paragraph?: string | null
+  generic_background?: string | null
+  generic_closing?: string | null
+  prd_content?: string | null
+  prd_filename?: string | null
   // Absent until the mock drafting phase writes it (the serializer omits
   // unset fields), hence optional in addition to nullable.
   draft_content?: Record<string, unknown> | null
+  // 创造模式收口后选中的技术栈卡片（详情页直接渲染，不走 extractTechs）
+  tech_cards?: ProjectEnvTechCards | null
+  // 仅创造模式待收口（creation_pending）的环境响应携带；其他状态恒空
+  creation_draft?: ProjectEnvCreationDraft | null
   status: ProjectEnvStatus | string
   ai_assisted: ProjectEnvAiAssisted | null
   time_adjusted: ProjectEnvTimeAdjusted | null
@@ -349,9 +361,15 @@ export interface CreateProjectEnvRequest {
   my_role?: string | null
   scale?: string | null
   generic_paragraph?: string | null
+  generic_background?: string | null
+  generic_closing?: string | null
   background_ai_polished?: boolean
   // PRD 导入（real 通道）：解析结果经预览确认后创建
   prd_imported?: boolean
+  prd_content?: string | null
+  prd_filename?: string | null
+  // 生成素材（创造模式）：建行不验证，进 creation_pending
+  defer_verification?: boolean
 }
 
 export interface UpdateProjectEnvRequest {
@@ -367,6 +385,9 @@ export interface UpdateProjectEnvRequest {
   my_role?: string | null
   scale?: string | null
   generic_paragraph?: string | null
+  generic_background?: string | null
+  generic_closing?: string | null
+  // prd_content/prd_filename 已删：PRD 原稿只读，不可经 PUT 修改
 }
 
 export interface MockGenerateRequest {
@@ -376,15 +397,20 @@ export interface MockGenerateRequest {
   period_start?: string
   period_end?: string
   // 'direct' (default) drafts+verifies from keywords right away;
-  // 'materials' stops at the candidate step for user selection.
-  flow?: 'direct' | 'materials'
+  // 'materials' stops at the candidate step for user selection;
+  // 'creation' (生成素材) submits no job — the env sits in creation_pending
+  // until the box-by-box creation flow finalizes.
+  flow?: 'direct' | 'materials' | 'creation'
   // PRD 导入（mock 通道）：PRD 抽取的五叙述字段种子，仅 direct 流程
   prd_seed?: Record<string, string>
+  prd_content?: string | null
+  prd_filename?: string | null
 }
 
 export interface MockGenerateResponse {
   id: string
-  job_id: string
+  // flow=creation（生成素材）不提交任何后台任务
+  job_id: string | null
 }
 
 // PRD 导入解析（prd-parse）：镜像后端 PrdParseDraft / PrdParseResponse。
@@ -408,6 +434,8 @@ export interface PrdParseResponse {
   omitted: string[]
   input_truncated: boolean
   extracted_chars: number
+  prd_content?: string | null
+  prd_filename?: string | null
 }
 
 // Materials / routes candidates (mock env 素材生成步骤) — mirror of the
@@ -456,6 +484,120 @@ export interface MaterialsSubmitRequest {
   kind: 'materials' | 'routes'
   material_ids?: string[]
   route_id?: string
+}
+
+// --- 创造模式（生成素材流）类型 — mirror of the backend Creation* models ---
+
+// 顺序权威：background → tech_stack → tuning_process → problems_solutions → generic_paragraph
+export type ProjectEnvCreationStage =
+  | 'background'
+  | 'tech_stack'
+  | 'tuning_process'
+  | 'problems_solutions'
+  | 'generic_paragraph'
+
+export const CREATION_STAGES: readonly ProjectEnvCreationStage[] = [
+  'background',
+  'tech_stack',
+  'tuning_process',
+  'problems_solutions',
+  'generic_paragraph',
+]
+
+// kind 与 TechKind 同集（backend CREATION_CARD_KINDS）
+export interface ProjectEnvTechCard {
+  name: string
+  version?: string | null
+  kind: string
+  description?: string
+  selected?: boolean
+  round?: number
+}
+
+export interface ProjectEnvTechCards {
+  items: ProjectEnvTechCard[]
+  generated_at?: string
+}
+
+// creation_draft.boxes[stage]：文本框 {text}，tech_stack 框 {cards, paragraph}
+export interface ProjectEnvCreationBox {
+  text?: string
+  cards?: ProjectEnvTechCard[]
+  paragraph?: string
+  generic_background?: string | null
+  generic_closing?: string | null
+  confirmed_at?: string
+  // 随框 save 持久化的用户提示词（revisit/续作回填；不传/空白=清除）
+  prompt?: string
+}
+
+export interface ProjectEnvCreationDraft {
+  boxes: Partial<Record<ProjectEnvCreationStage, ProjectEnvCreationBox>>
+  my_role: string
+  input_source?: Record<string, unknown> | null
+  regen_rounds: number
+  finalized_at?: string
+}
+
+export interface CreationStatusResponse {
+  status: ProjectEnvStatus | string
+  creation_draft: ProjectEnvCreationDraft | null
+  // 注册表在途的素材框名（后台续跑中的生成任务；前端据此 attach_only 重挂）
+  running_stages: string[]
+}
+
+export interface CreationGenerateResponse {
+  stage: ProjectEnvCreationStage | string
+  text?: string | null
+  // background 框在 keywords/prd 通道附带 AI 生成的本人角色
+  my_role?: string | null
+  cards?: ProjectEnvTechCard[] | null
+  paragraph?: string | null
+  dropped?: number | null
+  generic_background?: string | null
+  generic_closing?: string | null
+}
+
+export interface CreationGenerateRequest {
+  prompt?: string
+  target?: 'all' | 'background' | 'closing'
+}
+
+export interface CreationCardsRegenerateRequest {
+  mode: 'more' | 'polish'
+  prompt?: string
+}
+
+export interface CreationCardsRegenerateResponse {
+  cards: ProjectEnvTechCard[]
+  paragraph?: string | null
+  dropped: number
+  rounds_used: number
+}
+
+export interface CreationParagraphRequest {
+  cards: ProjectEnvTechCard[]
+  prompt?: string
+}
+
+export interface CreationParagraphResponse {
+  paragraph: string
+}
+
+export interface CreationBoxSaveRequest {
+  // 文本框：text（background 框可带 my_role）；tech_stack 框：cards + paragraph；generic_paragraph 框可带双段
+  text?: string
+  my_role?: string
+  cards?: ProjectEnvTechCard[]
+  paragraph?: string
+  generic_background?: string | null
+  generic_closing?: string | null
+  prompt?: string
+}
+
+export interface CreationFinalizeRequest {
+  // 收口时覆盖本人角色（不传则沿用 creation_draft.my_role）
+  my_role?: string
 }
 
 export interface PolishBackgroundRequest {
@@ -554,6 +696,19 @@ export interface SuggestClaimRewriteResponse {
 
 export interface GenericParagraphResponse {
   paragraph: string
+}
+
+export interface GenericBackgroundResponse {
+  generic_background: string
+}
+
+export interface GenericClosingResponse {
+  generic_closing: string
+}
+
+export interface GenericDualResponse {
+  generic_background: string
+  generic_closing: string
 }
 
 // Fill-in-the-blank fixed-parts draft (abstract/background/closing), derived
@@ -1020,6 +1175,8 @@ export interface Q2PointsResult {
   framework: string
   points: Q2Point[]
   outline_hint: string
+  // 本次概念核验通道：cache=本地知识库 / web=真联网核验 / unavailable=不可用
+  concept_verification?: 'cache' | 'web' | 'unavailable' | null
 }
 
 export interface OutlineParagraph {

@@ -9,6 +9,8 @@ vi.mock('@/lib/hooks/use-project-envs', () => ({
   usePolishBackground: () => ({ mutate: vi.fn(), isPending: false }),
   useProjectEnv: () => ({ data: undefined, isError: false }),
   useReverifyProjectEnv: () => ({ mutate: vi.fn(), isPending: false }),
+  useRegenerateFromPrd: () => ({ mutate: vi.fn(), isPending: false }),
+  useRegenerateTuning: () => ({ mutate: vi.fn(), isPending: false }),
 }))
 
 vi.mock('@/components/project-envs/ProjectEnvList', () => ({

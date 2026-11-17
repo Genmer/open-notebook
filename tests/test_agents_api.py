@@ -113,6 +113,10 @@ def test_create_agent_rejects_unknown_model():
         raise NotFoundError("model not found")
 
     with (
+        patch(
+            "api.routers.agents.repo_query",
+            side_effect=_usage_side_effect(name_rows=[]),
+        ),
         patch("api.routers.agents.Model.get", side_effect=raise_not_found),
         patch.object(Agent, "save", new_callable=AsyncMock) as mock_save,
     ):

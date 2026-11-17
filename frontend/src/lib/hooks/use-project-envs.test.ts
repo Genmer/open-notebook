@@ -27,15 +27,18 @@ vi.mock('@/lib/api/query-client', () => ({
     projectEnv: (id: string) => ['project-envs', 'detail', id],
     projectEnvVerification: (id: string) => ['project-envs', 'detail', id, 'verification'],
     projectEnvMaterials: (id: string) => ['project-envs', 'detail', id, 'materials'],
+    projectEnvCreation: (id: string) => ['project-envs', 'detail', id, 'creation'],
   },
 }))
 
-import { useProjectEnvs, useProjectEnvMaterials } from './use-project-envs'
+import { useProjectEnvs, useProjectEnvMaterials, useProjectEnvCreation } from './use-project-envs'
 
 type RefetchFn = (query: { state: { data: unknown } }) => number | false
 
 function lastQueryOptions() {
   return useQueryMock.mock.calls[useQueryMock.mock.calls.length - 1][0] as {
+    queryKey: unknown[]
+    enabled?: boolean
     refetchInterval: RefetchFn
   }
 }
@@ -101,5 +104,34 @@ describe('useProjectEnvMaterials refetch policy', () => {
     expect(
       refetchInterval({ state: { data: { status: 'failed' } } })
     ).toBe(false)
+  })
+})
+
+describe('useProjectEnvCreation refetch policy', () => {
+  beforeEach(() => {
+    useQueryMock.mockClear()
+  })
+
+  it('polls at 3s only while a creation stream runs on in the background', () => {
+    useProjectEnvCreation('project_env:c1')
+    const options = lastQueryOptions()
+
+    expect(options.queryKey).toEqual(['project-envs', 'detail', 'project_env:c1', 'creation'])
+    expect(
+      options.refetchInterval({
+        state: { data: { running_stages: ['tech_stack'] } },
+      })
+    ).toBe(3000)
+    expect(
+      options.refetchInterval({ state: { data: { running_stages: [] } } })
+    ).toBe(false)
+    expect(options.refetchInterval({ state: { data: undefined } })).toBe(false)
+  })
+
+  it('stays disabled without an id', () => {
+    useProjectEnvCreation(null)
+    const options = lastQueryOptions()
+
+    expect(options.enabled).toBe(false)
   })
 })

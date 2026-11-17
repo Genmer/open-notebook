@@ -8,7 +8,7 @@ import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { EmptyState } from '@/components/common/EmptyState'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
 import { cn } from '@/lib/utils'
-import { Bot, Building2, CalendarRange, Check, Copy, Loader2, RefreshCw, ScrollText, Sparkles, X } from 'lucide-react'
+import { Bot, Building2, CalendarRange, Check, Copy, Loader2, PenLine, RefreshCw, ScrollText, Sparkles, X } from 'lucide-react'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import {
   useDeleteProjectEnv,
@@ -86,6 +86,24 @@ function StatusBadge({ env, onOpen }: { env: ProjectEnv; onOpen: () => void }) {
         <Badge variant="outline" className="rounded-md gap-1 border-teal/50 text-teal hover:border-teal">
           <Loader2 className="size-3 animate-spin" />
           {t('projectEnvs.statusMaterialPending')}
+        </Badge>
+      </button>
+    )
+  }
+  if (env.status === 'creation_pending') {
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation()
+          onOpen()
+        }}
+        data-testid={`env-creation-pending-${env.id}`}
+        className="rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        <Badge variant="outline" className="rounded-md gap-1 border-teal/50 text-teal hover:border-teal">
+          <PenLine className="size-3" />
+          {t('projectEnvs.statusCreationPending')}
         </Badge>
       </button>
     )
@@ -279,7 +297,8 @@ export function ProjectEnvList({ envs, isLoading, onOpenVerification, onOpenDeta
                       disabled={
                         regenerateMutation.isPending ||
                         env.status === 'pending' ||
-                        env.status === 'material_pending'
+                        env.status === 'material_pending' ||
+                        env.status === 'creation_pending'
                       }
                       onClick={(e) => {
                         e.stopPropagation()
@@ -296,7 +315,9 @@ export function ProjectEnvList({ envs, isLoading, onOpenVerification, onOpenDeta
                       {t('projectEnvs.regenerate')}
                     </Button>
                   )}
-                  {env.status !== 'pending' && env.status !== 'material_pending' && (
+                  {env.status !== 'pending' &&
+                    env.status !== 'material_pending' &&
+                    env.status !== 'creation_pending' && (
                     <Button
                       variant="ghost"
                       size="sm"

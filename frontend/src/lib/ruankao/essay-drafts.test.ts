@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import {
   DRAFTS_LIMIT,
   createDraft,
+  createDraftAnnotation,
   emptySections,
   loadDrafts,
+  sanitizeDraftAnnotations,
   saveDrafts,
   type RuankaoEssayDraft,
 } from './essay-drafts'
@@ -76,5 +78,65 @@ describe('essay-drafts store', () => {
     expect(d.projectEnvId).toBeNull()
     expect(d.createdAt).toBe(d.updatedAt)
     expect(d.id).not.toBe('')
+  })
+
+  it('旧草稿 JSON（无 annotations 字段）正常加载', () => {
+    const legacy = createDraft('旧稿')
+    legacy.sections.abstract = '旧摘要'
+    window.localStorage.setItem(
+      'ruankao.essayDrafts.v1',
+      JSON.stringify([legacy]), // 无 annotations 字段
+    )
+
+    const loaded = loadDrafts()
+    expect(loaded).toHaveLength(1)
+    expect(loaded[0].annotations).toEqual([])
+    expect(loaded[0].sections.abstract).toBe('旧摘要')
+  })
+
+  it('批注随草稿往返持久（save → load）', () => {
+    const d = createDraft('带批注')
+    d.sections.arguments = '论点一\n\n论点二'
+    d.annotations = [
+      createDraftAnnotation('wavy', 'gold', '论点一', 'arguments', 0),
+      createDraftAnnotation('mark', 'clay', '摘要句', 'abstract', 3),
+    ]
+    saveDrafts([d])
+
+    const loaded = loadDrafts()
+    expect(loaded[0].annotations).toEqual(d.annotations)
+  })
+
+  it('非法批注条目剔除，不弃整稿', () => {
+    const good = createDraft('好稿')
+    const keep = createDraftAnnotation('straight', 'fern', '有效引用', 'closing', 2)
+    const raw = JSON.stringify([
+      {
+        ...good,
+        annotations: [
+          keep,
+          { id: 'x1', style: 'blink', color: 'gold', quote: 'q', sectionKey: 'closing', offset: 0 },
+          { id: 'x2', style: 'wavy', color: 'neon', quote: 'q', sectionKey: 'closing', offset: 0 },
+          { id: 'x3', style: 'wavy', color: 'gold', quote: '', sectionKey: 'closing', offset: 0 },
+          { id: 'x4', style: 'wavy', color: 'gold', quote: 'q', sectionKey: 'nonsense', offset: 0 },
+          { id: 'x5', style: 'wavy', color: 'gold', quote: 'q', sectionKey: 'closing', offset: -2 },
+          { id: 'x6', style: 'wavy', color: 'gold', quote: 'q', sectionKey: 'closing', offset: 1.5 },
+          'not-an-object',
+          null,
+        ],
+      },
+    ])
+    window.localStorage.setItem('ruankao.essayDrafts.v1', raw)
+
+    const loaded = loadDrafts()
+    expect(loaded).toHaveLength(1)
+    expect(loaded[0].id).toBe(good.id)
+    expect(loaded[0].annotations).toEqual([keep])
+  })
+
+  it('sanitizeDraftAnnotations 对非数组输入返回空', () => {
+    expect(sanitizeDraftAnnotations(undefined)).toEqual([])
+    expect(sanitizeDraftAnnotations(null)).toEqual([])
+    expect(sanitizeDraftAnnotations({ nope: true })).toEqual([])
   })
 })

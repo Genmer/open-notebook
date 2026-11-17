@@ -48,6 +48,7 @@ from api.routers import (
     providers,
     quick_chat,
     ruankao_essay_marks,
+    ruankao_essay_structure,
     ruankao_questions,
     search,
     settings,
@@ -446,6 +447,11 @@ app.include_router(sources.router, prefix="/api", tags=["sources"])
 app.include_router(source_groups.router, prefix="/api", tags=["source-groups"])
 app.include_router(
     ruankao_essay_marks.router, prefix="/api", tags=["ruankao-essay-marks"]
+)
+app.include_router(
+    ruankao_essay_structure.router,
+    prefix="/api",
+    tags=["ruankao-essay-structure"],
 )
 app.include_router(ruankao_questions.router, prefix="/api", tags=["ruankao-questions"])
 app.include_router(quick_chat.router, prefix="/api", tags=["quick-chat"])

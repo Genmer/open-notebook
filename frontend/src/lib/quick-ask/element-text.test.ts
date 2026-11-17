@@ -62,4 +62,13 @@ describe('describeElement', () => {
   it('完全无标签时只给 tag', () => {
     expect(describeElement(document.createElement('span'))).toBe('span')
   })
+
+  it('data-quick-ask-label 容器（含祖先）优先返回段名', () => {
+    const card = document.createElement('div')
+    card.setAttribute('data-quick-ask-label', '摘要')
+    const inner = divWith('段内正文第一行')
+    card.append(inner)
+    expect(describeElement(inner)).toBe('摘要')
+    expect(describeElement(card)).toBe('摘要')
+  })
 })

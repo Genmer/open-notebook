@@ -6,9 +6,13 @@ import { useTranslation } from '@/lib/hooks/use-translation'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
 import {
   CreateProjectEnvRequest,
+  CreationBoxSaveRequest,
+  CreationCardsRegenerateRequest,
   MaterialsSubmitRequest,
   MockGenerateRequest,
   PolishBackgroundRequest,
+  ProjectEnvCreationStage,
+  ProjectEnvTechCard,
   RewriteClaimRequest,
   UpdateProjectEnvRequest,
 } from '@/lib/types/api'
@@ -58,6 +62,19 @@ export function useProjectEnvMaterials(id: string | null | undefined) {
     enabled: !!id,
     refetchInterval: (query) =>
       query.state.data?.status === 'material_pending' ? 3000 : false,
+  })
+}
+
+// 创造模式（creation_pending）：素材框生成无后台任务可轮询，但流式端点的
+// 注册表任务在途时 running_stages 非空——此时 3s 轮询驱动"框列表小转圈"
+// 与挂载重挂（attach_only）
+export function useProjectEnvCreation(id: string | null | undefined) {
+  return useQuery({
+    queryKey: QUERY_KEYS.projectEnvCreation(id ?? ''),
+    queryFn: () => projectEnvsApi.getCreation(id as string),
+    enabled: !!id,
+    refetchInterval: (query) =>
+      query.state.data?.running_stages?.length ? 3000 : false,
   })
 }
 
@@ -188,6 +205,44 @@ export function useRegenerateProjectEnv() {
   })
 }
 
+// Regenerate from stored PRD original text (real or mock)
+export function useRegenerateFromPrd() {
+  const invalidate = useInvalidateProjectEnvs()
+  const { t } = useTranslation()
+  return useMutation({
+    mutationFn: (id: string) => projectEnvsApi.regenerateFromPrd(id),
+    onSuccess: () => {
+      invalidate()
+      toast.success(t('projectEnvs.regenerateFromPrdStarted'))
+    },
+    onError: (error: unknown) => {
+      toast.error(
+        getApiErrorMessage(error, (k) => t(k)) ||
+          t('projectEnvs.regenerateFailed')
+      )
+    },
+  })
+}
+
+// Structure-only rewrite of tuning_process into the flowchart form (no PRD needed)
+export function useRegenerateTuning() {
+  const invalidate = useInvalidateProjectEnvs()
+  const { t } = useTranslation()
+  return useMutation({
+    mutationFn: (id: string) => projectEnvsApi.regenerateTuning(id),
+    onSuccess: () => {
+      invalidate()
+      toast.success(t('projectEnvs.regenerateTuningStarted'))
+    },
+    onError: (error: unknown) => {
+      toast.error(
+        getApiErrorMessage(error, (k) => t(k)) ||
+          t('projectEnvs.regenerateFailed')
+      )
+    },
+  })
+}
+
 // Mock envs only: (re)run the materials/routes candidate generation job.
 export function useGenerateProjectEnvMaterials() {
   const invalidate = useInvalidateProjectEnvs()
@@ -281,6 +336,48 @@ export function useGenerateGenericParagraph() {
   })
 }
 
+export function useGenerateGenericBackground() {
+  const { t } = useTranslation()
+  return useMutation({
+    mutationFn: (envId: string) =>
+      projectEnvsApi.generateGenericBackground(envId),
+    onError: (error: unknown) => {
+      toast.error(
+        getApiErrorMessage(error, (k) => t(k)) ||
+          t('projectEnvs.genericBackgroundGenerateFailed')
+      )
+    },
+  })
+}
+
+export function useGenerateGenericClosing() {
+  const { t } = useTranslation()
+  return useMutation({
+    mutationFn: (envId: string) =>
+      projectEnvsApi.generateGenericClosing(envId),
+    onError: (error: unknown) => {
+      toast.error(
+        getApiErrorMessage(error, (k) => t(k)) ||
+          t('projectEnvs.genericClosingGenerateFailed')
+      )
+    },
+  })
+}
+
+export function useGenerateGenericDual() {
+  const { t } = useTranslation()
+  return useMutation({
+    mutationFn: (envId: string) =>
+      projectEnvsApi.generateGenericDual(envId),
+    onError: (error: unknown) => {
+      toast.error(
+        getApiErrorMessage(error, (k) => t(k)) ||
+          t('projectEnvs.genericDualGenerateFailed')
+      )
+    },
+  })
+}
+
 // 写作台固定件生成（批次4）：无自身 toast——422/502/504 分支文案由写作台
 // 按 detail.reason 分流（generateNoMaterial/generateFailed/generateTimeout），
 // 成功后的覆盖确认与落桶也全在调用方。
@@ -295,5 +392,104 @@ export function useGenerateFixedParts() {
 export function useParsePrd() {
   return useMutation({
     mutationFn: (form: FormData) => projectEnvsApi.parsePrd(form),
+  })
+}
+
+// --- 创造模式（生成素材流）hooks ---
+// 五个端点全为同步请求且组件按 detail.reason 渲染失败分支（先例
+// useGenerateFixedParts），故不带自身 toast；成功后统一失效
+// ['project-envs']（覆盖列表/详情/creation 查询）。
+
+export function useGenerateCreationBox() {
+  const invalidate = useInvalidateProjectEnvs()
+  return useMutation({
+    mutationFn: ({
+      envId,
+      stage,
+      prompt,
+      target,
+    }: {
+      envId: string
+      stage: ProjectEnvCreationStage
+      prompt?: string
+      target?: 'all' | 'background' | 'closing'
+    }) => projectEnvsApi.generateCreationBox(envId, stage, prompt, target),
+    onSuccess: () => {
+      invalidate()
+    },
+  })
+}
+
+export function useRegenerateCreationCards() {
+  const invalidate = useInvalidateProjectEnvs()
+  return useMutation({
+    mutationFn: ({
+      envId,
+      mode,
+      prompt,
+    }: {
+      envId: string
+      mode: CreationCardsRegenerateRequest['mode']
+      prompt?: string
+    }) =>
+      projectEnvsApi.regenerateCreationCards(envId, {
+        mode,
+        ...(prompt ? { prompt } : {}),
+      }),
+    onSuccess: () => {
+      invalidate()
+    },
+  })
+}
+
+export function useDeriveCreationParagraph() {
+  const invalidate = useInvalidateProjectEnvs()
+  return useMutation({
+    mutationFn: ({
+      envId,
+      cards,
+      prompt,
+    }: {
+      envId: string
+      cards: ProjectEnvTechCard[]
+      prompt?: string
+    }) =>
+      projectEnvsApi.deriveCreationParagraph(envId, {
+        cards,
+        ...(prompt ? { prompt } : {}),
+      }),
+    onSuccess: () => {
+      invalidate()
+    },
+  })
+}
+
+export function useSaveCreationBox() {
+  const invalidate = useInvalidateProjectEnvs()
+  return useMutation({
+    mutationFn: ({
+      envId,
+      stage,
+      data,
+    }: {
+      envId: string
+      stage: ProjectEnvCreationStage
+      data: CreationBoxSaveRequest
+    }) => projectEnvsApi.saveCreationBox(envId, stage, data),
+    onSuccess: () => {
+      invalidate()
+    },
+  })
+}
+
+// 收口：五框齐 → 写主字段/draft_content + tech_cards，进既有验证管线
+export function useFinalizeCreation() {
+  const invalidate = useInvalidateProjectEnvs()
+  return useMutation({
+    mutationFn: ({ envId, myRole }: { envId: string; myRole?: string }) =>
+      projectEnvsApi.finalizeCreation(envId, myRole),
+    onSuccess: () => {
+      invalidate()
+    },
   })
 }

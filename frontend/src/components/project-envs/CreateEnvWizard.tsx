@@ -19,10 +19,13 @@ import { useTranslation } from '@/lib/hooks/use-translation'
 import {
   useCreateProjectEnv,
   useMockGenerateProjectEnv,
-  usePolishBackground,
   useProjectEnv,
 } from '@/lib/hooks/use-project-envs'
+import { useLlmProgressStream } from '@/lib/hooks/use-llm-progress-stream'
+import { projectEnvsApi } from '@/lib/api/project-envs'
+import { LlmProgressPanel } from '@/components/common/LlmProgressPanel'
 import { KeywordInput, KEYWORD_MAX, KEYWORD_MIN } from './KeywordInput'
+import { CreationModeStep } from './CreationModeStep'
 import { MaterialSelectionStep, type MaterialTab } from './MaterialSelectionStep'
 import { PrdImportPanel, DEFAULT_MY_ROLE } from './PrdImportPanel'
 import type {
@@ -102,11 +105,15 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
   const [selectedMaterialIds, setSelectedMaterialIds] = useState<Set<string>>(new Set())
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null)
   const [reopenPending, setReopenPending] = useState(false)
+  // 生成素材（创造模式）：三通道入口或 creation_pending 重开时插入创造模式步，
+  // 收口（finalize）后留在第 4 步进既有验证轮询
+  const [creationActive, setCreationActive] = useState(false)
 
   const createMutation = useCreateProjectEnv()
   const mockMutation = useMockGenerateProjectEnv()
   const mockMaterialsMutation = useMockGenerateProjectEnv()
-  const polishMutation = usePolishBackground()
+  // 背景润色走流式（断连即取消）+ 实时进度面板
+  const polishProgress = useLlmProgressStream()
 
   // mock-generate always creates a NEW env row, so a second submit from
   // step 2 while the current row is still mid-flight would silently fork
@@ -123,12 +130,23 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
     open && initialEnvId ? initialEnvId : null
   )
 
-  const lastStep = mode === 'mock' ? 4 : 3
+  // 生成素材步（创造模式）与素材挑选步共用第 3 步槽位；真实通道平时只有
+  // 三步，进入创造模式后验证步后移到第 4 步
+  const showMidStep = mode === 'mock' || creationActive
+  const lastStep = showMidStep ? 4 : 3
   const steps: WizardStep[] = [
     { number: 1, title: t('projectEnvs.stepMode'), description: '' },
     { number: 2, title: t('projectEnvs.stepDetails'), description: '' },
-    ...(mode === 'mock'
-      ? [{ number: 3, title: t('projectEnvs.stepMaterials'), description: '' }]
+    ...(showMidStep
+      ? [
+          {
+            number: 3,
+            title: creationActive
+              ? t('projectEnvs.stepCreation')
+              : t('projectEnvs.stepMaterials'),
+            description: '',
+          },
+        ]
       : []),
     { number: lastStep, title: t('projectEnvs.stepVerify'), description: '' },
   ]
@@ -157,6 +175,7 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
       setSelectedMaterialIds(new Set())
       setSelectedRouteId(null)
       setReopenPending(false)
+      setCreationActive(false)
     } else if (initialEnvId) {
       setEnvId(initialEnvId)
       setReopenPending(true)
@@ -176,19 +195,26 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
     if (!open || !initialEnvId || !reopenPending) return
     if (reopenedEnv) {
       setMode(reopenedEnv.source_type)
-      // Mock envs land on the materials step whenever the candidate store
-      // matters: mid-generation, awaiting a pick, or failed (failed lets the
-      // user re-pick from the stored batch or retry/skip from the banner).
-      setStep(
-        reopenedEnv.source_type === 'mock' &&
-          ['material_pending', 'material_ready', 'failed'].includes(
-            String(reopenedEnv.status)
-          )
-          ? 3
-          : reopenedEnv.source_type === 'mock'
-            ? 4
-            : 3
-      )
+      const reopenStatus = String(reopenedEnv.status)
+      if (reopenStatus === 'creation_pending') {
+        // 创造模式断点续作：落创造模式步（对齐 pending 落验证步的模式）
+        setCreationActive(true)
+        setStep(3)
+      } else {
+        // Mock envs land on the materials step whenever the candidate store
+        // matters: mid-generation, awaiting a pick, or failed (failed lets the
+        // user re-pick from the stored batch or retry/skip from the banner).
+        setStep(
+          reopenedEnv.source_type === 'mock' &&
+            ['material_pending', 'material_ready', 'failed'].includes(
+              reopenStatus
+            )
+            ? 3
+            : reopenedEnv.source_type === 'mock'
+              ? 4
+              : 3
+        )
+      }
       setReopenPending(false)
     } else if (reopenError) {
       // Row vanished (deleted elsewhere): land on verify like before; the
@@ -226,28 +252,35 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
     if (!background.trim()) return
     const token = ++polishTokenRef.current
     setPolish({ phase: 'loading' })
-    polishMutation.mutate(
-      {
-        background: background.trim(),
-        name: name.trim() || undefined,
-        tech_background: techBackground.trim() || undefined,
-      },
-      {
-        onSuccess: (result) => {
-          if (polishTokenRef.current === token) {
-            setPolish({ phase: 'preview', polished: result.polished })
-          }
-        },
-        onError: () => {
-          if (polishTokenRef.current === token) setPolish({ phase: 'error' })
-        },
-      }
-    )
+    polishProgress
+      .run((onEvent, signal) =>
+        projectEnvsApi.polishBackgroundStream(
+          {
+            background: background.trim(),
+            name: name.trim() || undefined,
+            tech_background: techBackground.trim() || undefined,
+          },
+          onEvent,
+          signal,
+        ),
+      )
+      .then((result) => {
+        if (!result || polishTokenRef.current !== token) return
+        setPolish({ phase: 'preview', polished: result.polished })
+      })
   }
+
+  // 流失败 → error 态（取消后的迟到错误由 token fence 吞掉）
+  useEffect(() => {
+    if (polishProgress.status === 'error' && polish.phase === 'loading') {
+      setPolish({ phase: 'error' })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [polishProgress.status])
 
   const cancelPolish = () => {
     polishTokenRef.current++
-    polishMutation.reset()
+    polishProgress.abort()
     setPolish({ phase: 'idle' })
   }
 
@@ -281,6 +314,32 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
     )
   }
 
+  // 生成素材（真实通道）：建行不验证（defer_verification），进创造模式步
+  const submitRealCreation = () => {
+    createMutation.mutate(
+      {
+        name: name.trim(),
+        background: background.trim(),
+        period_start: period.start,
+        period_end: period.end,
+        source_type: 'real',
+        tech_background: techBackground.trim(),
+        tuning_process: tuning.trim() || null,
+        problems_solutions: problems.trim() || null,
+        my_role: myRole.trim() || null,
+        background_ai_polished: polishAdopted,
+        defer_verification: true,
+      },
+      {
+        onSuccess: (env) => {
+          setCreationActive(true)
+          setEnvId(env.id)
+          setStep(3)
+        },
+      }
+    )
+  }
+
   // 行业偏好随提交持久化（不在每次击键时写），下次打开向导时回填
   const persistIndustry = () => {
     if (typeof window !== 'undefined') {
@@ -288,9 +347,9 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
     }
   }
 
-  // flow='materials' stops at the candidate step for the user to pick;
-  // flow='direct' (skip) runs the legacy draft+verify pipeline right away.
-  const submitMockMaterials = () => {
+  // flow='creation'（生成素材）：不提交后台任务，落创造模式步逐框把关；
+  // flow='direct'（创建并验证）跑既有 draft+verify 管线
+  const submitMockCreation = () => {
     persistIndustry()
     mockMaterialsMutation.mutate(
       {
@@ -299,10 +358,11 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
         industry: industry.trim() || undefined,
         period_start: mockPeriod.start || undefined,
         period_end: mockPeriod.end || undefined,
-        flow: 'materials',
+        flow: 'creation',
       },
       {
         onSuccess: (result) => {
+          setCreationActive(true)
           setEnvId(result.id)
           setStep(3)
         },
@@ -347,6 +407,8 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
         my_role: payload.my_role,
         prd_imported: true,
         background_ai_polished: false,
+        prd_content: payload.prd_content,
+        prd_filename: payload.prd_filename,
       },
       {
         onSuccess: (env) => {
@@ -372,12 +434,73 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
         period_end: payload.period_end || undefined,
         flow: 'direct',
         prd_seed: payload.prd_seed,
+        prd_content: payload.prd_content,
+        prd_filename: payload.prd_filename,
       },
       {
         onSuccess: (result) => {
           setMode('mock')
           setEnvId(result.id)
           setStep(4)
+        },
+      }
+    )
+  }
+
+  // PRD 导入生成素材（real 通道）：同 confirmReal 的建行字段 + defer_verification
+  const submitImportRealCreation = (payload: PrdImportRealPayload) => {
+    createMutation.mutate(
+      {
+        name: payload.name,
+        background: payload.background,
+        period_start: payload.period_start,
+        period_end: payload.period_end,
+        source_type: 'real',
+        keywords: payload.keywords,
+        tech_background: payload.tech_background,
+        tuning_process: payload.tuning_process,
+        problems_solutions: payload.problems_solutions,
+        my_role: payload.my_role,
+        prd_imported: true,
+        background_ai_polished: false,
+        prd_content: payload.prd_content,
+        prd_filename: payload.prd_filename,
+        defer_verification: true,
+      },
+      {
+        onSuccess: (env) => {
+          setMode('real')
+          setCreationActive(true)
+          setEnvId(env.id)
+          setStep(3)
+        },
+      }
+    )
+  }
+
+  // PRD 导入生成素材（mock 通道）：flow=creation + prd_seed，落创造模式步
+  const submitImportMockCreation = (payload: PrdImportMockPayload) => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('project-env-industry', payload.industry.trim())
+    }
+    mockMutation.mutate(
+      {
+        name: payload.name || undefined,
+        keywords: payload.keywords,
+        industry: payload.industry.trim() || undefined,
+        period_start: payload.period_start || undefined,
+        period_end: payload.period_end || undefined,
+        flow: 'creation',
+        prd_seed: payload.prd_seed,
+        prd_content: payload.prd_content,
+        prd_filename: payload.prd_filename,
+      },
+      {
+        onSuccess: (result) => {
+          setMode('mock')
+          setCreationActive(true)
+          setEnvId(result.id)
+          setStep(3)
         },
       }
     )
@@ -397,15 +520,22 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] overflow-hidden p-0 sm:max-w-3xl">
-        <DialogHeader className="px-6 pt-6 pb-0">
-          <DialogTitle className="flex items-center gap-2">
-            <Building2 className="h-4 w-4" />
+      <DialogContent className="max-h-[90vh] overflow-hidden p-0 sm:max-w-3xl flex flex-col">
+        <DialogHeader className="px-6 pt-5 pb-3 border-b border-border/60">
+          <DialogTitle className="flex items-center gap-2.5 text-base font-semibold">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <Building2 className="h-4 w-4" />
+            </div>
             {t('projectEnvs.wizardTitle')}
           </DialogTitle>
         </DialogHeader>
-        <div className="max-h-[calc(90vh-7rem)] overflow-y-auto p-4">
-          <WizardContainer currentStep={step} steps={steps} onStepClick={setStep}>
+        <div className="flex-1 min-w-0 overflow-hidden flex flex-col">
+          <WizardContainer
+            currentStep={step}
+            steps={steps}
+            onStepClick={setStep}
+            className="border-0 rounded-none shadow-none flex-1 max-h-[calc(90vh-4.5rem)]"
+          >
             {open && initialEnvId && reopenPending ? (
               <div className="flex items-center justify-center py-10 text-muted-foreground">
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -419,13 +549,15 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
                 mockPending={mockMutation.isPending}
                 onConfirmReal={submitImportReal}
                 onConfirmMock={submitImportMock}
+                onGenerateReal={submitImportRealCreation}
+                onGenerateMock={submitImportMockCreation}
                 onBack={() => setImportActive(false)}
               />
             )}
 
             {step === 1 && !importActive && (
               <div className="space-y-4 py-2">
-                <p className="text-sm text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   {t('projectEnvs.sharedNote')}
                 </p>
                 <div className="grid gap-3 sm:grid-cols-3">
@@ -436,19 +568,25 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
                       setStep(2)
                     }}
                     className={cn(
-                      'rounded-lg border p-4 text-left transition-colors hover:border-fern/60',
-                      mode === 'real' && 'border-fern bg-fern-tint/40'
+                      'group relative flex flex-col justify-between rounded-xl border p-4 text-left transition-all cursor-pointer',
+                      'border-border/80 hover:border-fern/60 hover:bg-muted/20 bg-card hover:shadow-xs',
+                      mode === 'real' && 'border-fern bg-fern-tint/30 ring-1 ring-fern/50'
                     )}
                     data-testid="env-mode-real"
                   >
-                    <div className="mb-1 flex items-center gap-2 font-medium">
-                      <Building2 className="h-4 w-4 text-fern" />
-                      {t('projectEnvs.realModeTitle')}
+                    <div>
+                      <div className="mb-2.5 flex h-9 w-9 items-center justify-center rounded-lg bg-fern-tint/50 text-fern transition-transform group-hover:scale-105">
+                        <Building2 className="h-4.5 w-4.5" />
+                      </div>
+                      <div className="font-semibold text-sm text-foreground">
+                        {t('projectEnvs.realModeTitle')}
+                      </div>
+                      <p className="mt-1 text-xs text-muted-foreground leading-relaxed line-clamp-3">
+                        {t('projectEnvs.realModeDesc')}
+                      </p>
                     </div>
-                    <p className="text-xs text-muted-foreground">
-                      {t('projectEnvs.realModeDesc')}
-                    </p>
                   </button>
+
                   <button
                     type="button"
                     onClick={() => {
@@ -456,32 +594,44 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
                       setStep(2)
                     }}
                     className={cn(
-                      'rounded-lg border p-4 text-left transition-colors hover:border-teal/60',
-                      mode === 'mock' && 'border-teal bg-teal-tint/40'
+                      'group relative flex flex-col justify-between rounded-xl border p-4 text-left transition-all cursor-pointer',
+                      'border-border/80 hover:border-teal/60 hover:bg-muted/20 bg-card hover:shadow-xs',
+                      mode === 'mock' && 'border-teal bg-teal-tint/30 ring-1 ring-teal/50'
                     )}
                     data-testid="env-mode-mock"
                   >
-                    <div className="mb-1 flex items-center gap-2 font-medium">
-                      <Bot className="h-4 w-4 text-teal" />
-                      {t('projectEnvs.mockModeTitle')}
+                    <div>
+                      <div className="mb-2.5 flex h-9 w-9 items-center justify-center rounded-lg bg-teal-tint/50 text-teal transition-transform group-hover:scale-105">
+                        <Bot className="h-4.5 w-4.5" />
+                      </div>
+                      <div className="font-semibold text-sm text-foreground">
+                        {t('projectEnvs.mockModeTitle')}
+                      </div>
+                      <p className="mt-1 text-xs text-muted-foreground leading-relaxed line-clamp-3">
+                        {t('projectEnvs.mockModeDesc')}
+                      </p>
                     </div>
-                    <p className="text-xs text-muted-foreground">
-                      {t('projectEnvs.mockModeDesc')}
-                    </p>
                   </button>
+
                   <button
                     type="button"
                     onClick={() => setImportActive(true)}
-                    className="rounded-lg border p-4 text-left transition-colors hover:border-warn/60"
+                    className="group relative flex flex-col justify-between rounded-xl border border-border/80 p-4 text-left transition-all cursor-pointer hover:border-warn/60 hover:bg-muted/20 bg-card hover:shadow-xs"
                     data-testid="env-mode-import"
                   >
-                    <div className="mb-1 flex items-center gap-2 font-medium">
-                      <FileText className="h-4 w-4 text-warn" />
-                      {t('projectEnvs.prdImport.cardTitle')}
+                    <div>
+                      <div className="mb-2.5 flex items-center justify-between">
+                        <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-warn-tint/50 text-warn transition-transform group-hover:scale-105">
+                          <FileText className="h-4.5 w-4.5" />
+                        </div>
+                      </div>
+                      <div className="font-semibold text-sm text-foreground">
+                        {t('projectEnvs.prdImport.cardTitle')}
+                      </div>
+                      <p className="mt-1 text-xs text-muted-foreground leading-relaxed line-clamp-3">
+                        {t('projectEnvs.prdImport.cardDesc')}
+                      </p>
                     </div>
-                    <p className="text-xs text-muted-foreground">
-                      {t('projectEnvs.prdImport.cardDesc')}
-                    </p>
                   </button>
                 </div>
               </div>
@@ -547,14 +697,16 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
                     rows={4}
                   />
                   {polish.phase === 'loading' && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="h-6 text-xs text-muted-foreground"
-                      onClick={cancelPolish}
-                    >
-                      {t('projectEnvs.polishCancel')}
-                    </Button>
+                    <div className="space-y-1.5">
+                      <LlmProgressPanel
+                        title={t('projectEnvs.polishing')}
+                        metrics={polishProgress.metrics}
+                        stage={polishProgress.stage ?? 'preparing'}
+                        testId="polish-progress"
+                        onStop={cancelPolish}
+                        stopLabel={t('projectEnvs.polishCancel')}
+                      />
+                    </div>
                   )}
                   {polish.phase === 'preview' && (
                     <div className="space-y-2 rounded-md border p-2" data-testid="polish-preview">
@@ -661,6 +813,15 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
                   <Button variant="outline" onClick={() => setStep(1)}>
                     {t('common.back')}
                   </Button>
+                  <Button
+                    variant="outline"
+                    disabled={realBlocked}
+                    onClick={submitRealCreation}
+                    data-testid="env-create-defer-submit"
+                  >
+                    {createMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+                    {t('projectEnvs.generateMaterials')}
+                  </Button>
                   <Button disabled={realBlocked} onClick={submitReal} data-testid="env-create-submit">
                     {createMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
                     {t('projectEnvs.createAndVerify')}
@@ -750,11 +911,11 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
                     data-testid="env-mock-submit"
                   >
                     {mockMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-                    {t('projectEnvs.skipMaterials')}
+                    {t('projectEnvs.createAndVerify')}
                   </Button>
                   <Button
                     disabled={mockBlocked}
-                    onClick={submitMockMaterials}
+                    onClick={submitMockCreation}
                     data-testid="env-mock-materials-submit"
                   >
                     {mockMaterialsMutation.isPending && (
@@ -766,7 +927,15 @@ export function CreateEnvWizard({ open, onOpenChange, initialEnvId, preset }: Cr
               </div>
             )}
 
-            {step === 3 && mode === 'mock' && envId && (
+            {step === 3 && creationActive && envId && (
+              <CreationModeStep
+                envId={envId}
+                onFinalized={() => setStep(lastStep)}
+                onClose={() => onOpenChange(false)}
+              />
+            )}
+
+            {step === 3 && !creationActive && mode === 'mock' && envId && (
               <MaterialSelectionStep
                 envId={envId}
                 keywords={keywords.length ? keywords : (reopenedEnv?.keywords ?? [])}

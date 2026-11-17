@@ -1,5 +1,6 @@
 import operator
 import os
+import re
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
@@ -267,6 +268,21 @@ async def content_process(state: SourceState) -> dict:
     return {"extraction": processed}
 
 
+TEXT_FORMAT_EXT = {"txt": ".txt", "md": ".md"}
+
+
+def _text_filename(
+    content_state: Dict[str, Any], title: Optional[str]
+) -> Optional[str]:
+    """Filename for text-paste sources: cleaned title + user-chosen extension.
+    Only called for the text flow (content_state carries raw 'content')."""
+    if content_state.get("content") is None:
+        return None
+    ext = TEXT_FORMAT_EXT.get(str(content_state.get("text_format") or "txt"), ".txt")
+    base = re.sub(r'[\\/:*?"<>|\r\n]+', "_", (title or "text").strip())[:60].strip("_.")
+    return (base or "text") + ext
+
+
 async def save_source(state: SourceState) -> dict:
     content_state = state["content_state"]
     extraction = state["extraction"]
@@ -278,8 +294,12 @@ async def save_source(state: SourceState) -> dict:
 
     # Update the source with processed content. content-core's ExtractionOutput
     # does not echo url/file_path back, so carry them from the input state.
+    # Text-paste sources get a synthesized filename from the user-chosen
+    # format (.txt/.md) so downloads work without a stored file.
     source.asset = Asset(
-        url=content_state.get("url"), file_path=content_state.get("file_path")
+        url=content_state.get("url"),
+        file_path=content_state.get("file_path"),
+        filename=_text_filename(content_state, source.title),
     )
     source.full_text = extraction.content
 

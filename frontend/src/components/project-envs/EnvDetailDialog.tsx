@@ -1,5 +1,6 @@
 'use client'
 
+import { useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,13 +14,20 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import {
   Bot,
   Building2,
   Check,
   ChevronDown,
+  ListOrdered,
   Loader2,
+  PenLine,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -27,8 +35,13 @@ import {
   X,
 } from 'lucide-react'
 import { useTranslation } from '@/lib/hooks/use-translation'
-import { useReverifyProjectEnv } from '@/lib/hooks/use-project-envs'
-import type { ProjectEnv } from '@/lib/types/api'
+import {
+  useRegenerateTuning,
+  useReverifyProjectEnv,
+  useRegenerateFromPrd,
+} from '@/lib/hooks/use-project-envs'
+import { ConfirmDialog } from '@/components/common/ConfirmDialog'
+import { CREATION_STAGES, type ProjectEnv } from '@/lib/types/api'
 import { spanMonths } from '@/lib/utils/project-env-time'
 import {
   extractEnvStats,
@@ -37,6 +50,7 @@ import {
   splitProblemPairs,
   splitTuningSteps,
 } from '@/lib/utils/env-structure'
+import type { TechKind } from '@/lib/utils/env-structure'
 import { accentOf } from './env-accent'
 import { EnvTimeline } from './EnvTimeline'
 import { StatTiles } from './StatTiles'
@@ -85,6 +99,14 @@ function StatusPill({ env }: { env: ProjectEnv }) {
       </Badge>
     )
   }
+  if (env.status === 'creation_pending') {
+    return (
+      <Badge variant="outline" className="gap-1 border-teal/50 text-teal">
+        <PenLine className="size-3" aria-hidden />
+        {t('projectEnvs.statusCreationPending')}
+      </Badge>
+    )
+  }
   if (env.status === 'pending' || env.status === 'material_pending') {
     return (
       <Badge variant="outline" className="gap-1 border-teal/50 text-teal">
@@ -115,25 +137,68 @@ interface EnvDetailDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   onDeleted?: (envId: string) => void
+  // creation_pending：详情内一键回到素材流续作（无此回调则引导区块不显示按钮）
+  onResumeCreation?: (envId: string) => void
 }
 
-export function EnvDetailDialog({ env, open, onOpenChange }: EnvDetailDialogProps) {
+export function EnvDetailDialog({
+  env,
+  open,
+  onOpenChange,
+  onResumeCreation,
+}: EnvDetailDialogProps) {
   const { t } = useTranslation()
   const reverifyMutation = useReverifyProjectEnv()
+  const regenerateFromPrdMutation = useRegenerateFromPrd()
+  const regenerateTuningMutation = useRegenerateTuning()
+  const [confirmRegenerateOpen, setConfirmRegenerateOpen] = useState(false)
+  const [confirmTuningOpen, setConfirmTuningOpen] = useState(false)
   if (!env) return null
 
-  const pending = env.status === 'pending' || env.status === 'material_pending'
+  // creation_pending 与 pending 同待遇：验证类按钮全数禁用（素材框流收口前
+  // 后端也会 409）
+  const pending =
+    env.status === 'pending' ||
+    env.status === 'material_pending' ||
+    env.status === 'creation_pending'
+  const hasPrd = Boolean(env.prd_content?.trim())
+  const canRegenerateFromPrd = hasPrd && !pending
 
   const material = materialOf(env)
-  const empty = Object.values(material).every((text) => text.length === 0)
+  // creation_pending 只看四个叙述字段：角色在素材流里存 creation_draft，
+  // 存量行主字段可能残留 my_role，不能因此判定"有内容"
+  const empty =
+    env.status === 'creation_pending'
+      ? [
+          material.background,
+          material.tech_background,
+          material.tuning_process,
+          material.problems_solutions,
+        ].every((text) => text.length === 0)
+      : Object.values(material).every((text) => text.length === 0)
   const accent = accentOf(env.id)
   const span = spanMonths(env.period_start, env.period_end)
   const real = env.source_type === 'real'
+  const isCreation = env.status === 'creation_pending'
+  // 素材流进度（详情响应携带 creation_draft）：已确认框数/五框总数
+  const creationBoxes = env.creation_draft?.boxes ?? {}
+  const creationConfirmed = Object.values(creationBoxes).filter(
+    (box) => box && Boolean(box.confirmed_at)
+  ).length
 
   // One extraction pass feeds the visual blocks; each block falls back to the
   // plain text card whenever the structure could not be recovered.
   const stats = extractEnvStats(material.background)
-  const techs = extractTechs(material.tech_background)
+  // 创造模式收口后的选中卡直渲染（不走 extractTechs）；无卡回退正文抽取
+  const techCardItems = (env.tech_cards?.items ?? []).map((card) => ({
+    name: card.name,
+    version: card.version ?? null,
+    kind: card.kind as TechKind,
+  }))
+  const techCardDescriptions = Object.fromEntries(
+    (env.tech_cards?.items ?? []).map((card) => [card.name, card.description ?? ''])
+  )
+  const techs = techCardItems.length > 0 ? [] : extractTechs(material.tech_background)
   const steps = splitTuningSteps(material.tuning_process)
   const pairBlock = splitProblemPairs(material.problems_solutions)
   const roleTitle = extractRoleTitle(material.my_role)
@@ -223,15 +288,59 @@ export function EnvDetailDialog({ env, open, onOpenChange }: EnvDetailDialogProp
             </div>
           )}
 
+          {/* 素材流进行中：无条件置顶续作引导——存量行的旧主字段初稿只在下方降级展示，
+              不再让用户误以为素材白做（续作正道从徽标扩到详情内一键直达） */}
+          {isCreation && (
+            <div
+              data-testid="env-detail-creation-banner"
+              className="flex flex-wrap items-center gap-2 rounded-lg border border-teal/40 bg-teal-tint/30 px-3 py-2.5"
+            >
+              <PenLine className="size-4 shrink-0 text-teal" aria-hidden />
+              <div className="min-w-0 flex-1 text-xs">
+                <p className="font-medium text-teal">
+                  {t('projectEnvs.creationResumeTitle')}
+                </p>
+                <p className="mt-0.5 leading-relaxed text-muted-foreground">
+                  {t('projectEnvs.creationResumeDesc', {
+                    confirmed: creationConfirmed,
+                    total: CREATION_STAGES.length,
+                  })}
+                </p>
+              </div>
+              {onResumeCreation && (
+                <Button
+                  size="sm"
+                  className="h-7 shrink-0"
+                  onClick={() => onResumeCreation(env.id)}
+                  data-testid="env-detail-creation-resume"
+                >
+                  {t('projectEnvs.creationResumeButton')}
+                </Button>
+              )}
+            </div>
+          )}
+
           {empty ? (
-            <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-              {t('projectEnvs.detailEmpty')}
-            </p>
+            !isCreation && (
+              <p
+                className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground"
+                data-testid="env-detail-empty"
+              >
+                {t('projectEnvs.detailEmpty')}
+              </p>
+            )
           ) : (
             <div className="space-y-3" data-testid="env-detail-sections">
               {stats.length >= 2 && <StatTiles items={stats} />}
               {openSection(t('projectEnvs.fieldBackground'), material.background)}
-              {material.tech_background ? (
+              {techCardItems.length > 0 ? (
+                <TechStackCards
+                  items={techCardItems}
+                  accent={accent}
+                  narrative={material.tech_background}
+                  descriptions={techCardDescriptions}
+                />
+              ) : material.tech_background ? (
                 techs.length >= 1 ? (
                   <TechStackCards
                     items={techs}
@@ -320,12 +429,83 @@ export function EnvDetailDialog({ env, open, onOpenChange }: EnvDetailDialogProp
         </div>
 
         <div className="flex shrink-0 items-center justify-between border-t px-6 py-3">
-          <div>
+          <div className="flex items-center gap-2">
+            {!hasPrd ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span
+                    className="inline-flex"
+                    tabIndex={0}
+                    title={t('projectEnvs.regenerateFromPrdNoPrd')}
+                  >
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled
+                      data-testid="env-detail-regenerate-from-prd-button"
+                    >
+                      <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+                      {t('projectEnvs.regenerateFromPrd')}
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {t('projectEnvs.regenerateFromPrdNoPrd')}
+                </TooltipContent>
+              </Tooltip>
+            ) : (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={
+                  !canRegenerateFromPrd ||
+                  regenerateFromPrdMutation.isPending ||
+                  reverifyMutation.isPending ||
+                  regenerateTuningMutation.isPending
+                }
+                onClick={() => setConfirmRegenerateOpen(true)}
+                data-testid="env-detail-regenerate-from-prd-button"
+              >
+                <Sparkles
+                  className={cn(
+                    'mr-1.5 h-3.5 w-3.5',
+                    regenerateFromPrdMutation.isPending && 'animate-spin'
+                  )}
+                />
+                {t('projectEnvs.regenerateFromPrd')}
+              </Button>
+            )}
             {!pending && (
               <Button
                 variant="outline"
                 size="sm"
-                disabled={reverifyMutation.isPending}
+                disabled={
+                  material.tuning_process.length === 0 ||
+                  reverifyMutation.isPending ||
+                  regenerateFromPrdMutation.isPending ||
+                  regenerateTuningMutation.isPending
+                }
+                onClick={() => setConfirmTuningOpen(true)}
+                data-testid="env-detail-regenerate-tuning-button"
+              >
+                <ListOrdered
+                  className={cn(
+                    'mr-1.5 h-3.5 w-3.5',
+                    regenerateTuningMutation.isPending && 'animate-spin'
+                  )}
+                />
+                {t('projectEnvs.regenerateTuning')}
+              </Button>
+            )}
+            {!pending && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={
+                  reverifyMutation.isPending ||
+                  regenerateFromPrdMutation.isPending ||
+                  regenerateTuningMutation.isPending
+                }
                 onClick={() => reverifyMutation.mutate(env.id)}
                 data-testid="env-detail-reverify-button"
               >
@@ -345,6 +525,32 @@ export function EnvDetailDialog({ env, open, onOpenChange }: EnvDetailDialogProp
           </Button>
         </div>
       </DialogContent>
+      <ConfirmDialog
+        open={confirmRegenerateOpen}
+        onOpenChange={setConfirmRegenerateOpen}
+        title={t('projectEnvs.regenerateFromPrdTitle')}
+        description={t('projectEnvs.regenerateFromPrdDesc')}
+        confirmText={t('common.confirm')}
+        isLoading={regenerateFromPrdMutation.isPending}
+        onConfirm={() => {
+          regenerateFromPrdMutation.mutate(env.id, {
+            onSuccess: () => setConfirmRegenerateOpen(false),
+          })
+        }}
+      />
+      <ConfirmDialog
+        open={confirmTuningOpen}
+        onOpenChange={setConfirmTuningOpen}
+        title={t('projectEnvs.regenerateTuningTitle')}
+        description={t('projectEnvs.regenerateTuningDesc')}
+        confirmText={t('common.confirm')}
+        isLoading={regenerateTuningMutation.isPending}
+        onConfirm={() => {
+          regenerateTuningMutation.mutate(env.id, {
+            onSuccess: () => setConfirmTuningOpen(false),
+          })
+        }}
+      />
     </Dialog>
   )
 }

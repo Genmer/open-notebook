@@ -67,5 +67,8 @@ What this makes easier, what it makes harder, what to watch. (bullets)
 | [ADR-018](ADR-018-ruankao-user-data-local-first.md) | Ruankao user data (question bank / essay drafts / training runs) starts local-first in localStorage, with defined triggers and a fixed migration package for a future table upgrade | Accepted |
 | [ADR-019](ADR-019-industry-hint-injection.md) | Industry business-trait hints are one dual-mirror corpus (TS↔Python parity-tested), never transmitted or stored — derived from the stored industry at render time and injected only into the five mock main-chain templates | Accepted |
 | [ADR-020](ADR-020-offline-corpus-seed-artifacts.md) | Offline-corpus seed artifacts admit exam metadata only: empty question prompts and free-text domains are the designed caliber, verified by closed-set drift gates instead of expectations the design never had | Accepted |
+| [ADR-021](ADR-021-essay-structure-rule-engine-and-offset-caliber.md) | Essay structure recognition is a pure rule engine with reserved confidence, a re-analyze endpoint, and the code point offset caliber (slice only via the pinned exits) | Accepted |
+| [ADR-022](ADR-022-quickask-explicit-context-injection.md) | QuickAsk context is explicit pickup only — 问一问 rides the single-source-chat exception, no red-line filter inside the channel | Accepted |
+| [ADR-023](ADR-023-llm-progress-streams-and-regen-rounds-on-success.md) | LLM 进度走 SSE 孪生端点：一次性调用无状态、素材框注册表持有（断连后台续跑）；`regen_rounds` 改为成功后计数（作废先落库防刷新绕过） | Accepted |
 | [PDR-003](PDR-003-source-annotation-system.md) | 来源标注系统规划定稿——18 项开放问题全部裁决（页级路由/条件互斥/标称对账等；规划与 MVP 任务清单见 `../plans/`） | Accepted |
 | [PDR-004](PDR-004-agents-and-parallel-chat.md) | 智能体配置与多路并发对话——智能体表+配置页+分组选择器；并发走后端单 SSE 端点（执行与持久化解耦）；工作流缓做，锁定"预设链"演进形态 | Accepted |

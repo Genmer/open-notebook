@@ -3,6 +3,8 @@ import {
   extractEnvStats,
   extractTechs,
   isForbiddenStat,
+  isDisallowedTech,
+  DISALLOWED_TECH_NAMES,
   splitTuningSteps,
   splitProblemPairs,
   extractRoleTitle,
@@ -192,6 +194,144 @@ describe('extractTechs', () => {
     expect(Date.now() - start).toBeLessThan(500)
     expect(Array.isArray(items)).toBe(true)
   })
+
+  it('伪技术栈彻底过滤：含有 GeoJSON, Polygon, correct_area_map 时 100% 剔除，真实 Java, MongoDB 正常保留', () => {
+    const input =
+      '系统后台采用 Java 与 MongoDB 架构，数据持久化至表 correct_area_map 中，接口传输遵循 GeoJSON 规范，几何要素支持 Polygon 对象。'
+    const techs = extractTechs(input)
+    expect(techs).toEqual([
+      { name: 'Java', version: null, kind: 'other' },
+      { name: 'MongoDB', version: null, kind: 'database' },
+    ])
+    expect(techs.some((t) => t.name.toLowerCase().includes('geojson'))).toBe(false)
+    expect(techs.some((t) => t.name.toLowerCase().includes('polygon'))).toBe(false)
+    expect(techs.some((t) => t.name.toLowerCase().includes('correct_area_map'))).toBe(false)
+  })
+
+  it('DISALLOWED_TECH_NAMES 与下划线表名/变量名（gis_area_map, Point, MultiPolygon, BigDecimal, DDL等）全面拦截', () => {
+    const input =
+      '采用 Spring Boot 3 与 Redis 7.2。空间计算使用 Point, LineString, MultiPolygon 与 Geometry 类型，持久化存储于 gis_area_map 和 sys_user 表，涉及 String, Integer, BigDecimal 字段与 DDL 变更。数据格式支持 XML, YAML 与 Protobuf。'
+    const techs = extractTechs(input)
+    expect(techs).toEqual([
+      { name: 'Spring Boot', version: '3', kind: 'framework' },
+      { name: 'Redis', version: '7.2', kind: 'cache' },
+    ])
+  })
+
+  it('胶水词伪技术栈剔除：Dubbo RPC / Web API / Key 不再成为技术项（用户截图实况）', () => {
+    const input =
+      '系统基于 Java 技术栈构建，服务间通过 Dubbo RPC 通信，监控采用 Micrometer 与 Sentinel，网关暴露 Web API 接口，配置中心按 Key 读取，数据落 MySQL 与 MongoDB。'
+    const techs = extractTechs(input)
+    expect(techs).toEqual([
+      { name: 'Java', version: null, kind: 'other' },
+      { name: 'Micrometer', version: null, kind: 'other' },
+      { name: 'Sentinel', version: null, kind: 'other' },
+      { name: 'MySQL', version: null, kind: 'database' },
+      { name: 'MongoDB', version: null, kind: 'database' },
+    ])
+  })
+
+  it('胶水词混合文本误杀评估：REST API/Trace ID/JWT Token 剔除，OAuth2/gRPC/WebSocket/Nacos 保留', () => {
+    const input =
+      '系统通过 REST API 对外提供服务，认证基于 OAuth2 与 JWT Token，链路追踪注入 Trace ID，服务间通信走 gRPC 与 Dubbo RPC，ID 生成器采用雪花算法，网关支持 HTTP/2 与 WebSocket，注册中心使用 Nacos。'
+    const techs = extractTechs(input)
+    expect(techs).toEqual([
+      { name: 'OAuth2', version: null, kind: 'other' },
+      { name: 'gRPC', version: null, kind: 'other' },
+      { name: 'WebSocket', version: null, kind: 'other' },
+      { name: 'Nacos', version: null, kind: 'other' },
+    ])
+    // 独立技术名不成 chip：ID/HTTP 纯大写、ID 生成器是业务概念而非技术名
+    expect(techs.some((t) => t.name === 'ID')).toBe(false)
+    expect(techs.some((t) => t.name === 'HTTP')).toBe(false)
+    // 胶水词按整词不再出现在任何 chip 名里（gRPC 不含整词 rpc，不算）
+    const glueWords = ['api', 'token', 'rpc', 'id', 'web', 'key', 'url', 'sdk']
+    expect(
+      techs.some((t) => t.name.toLowerCase().split(/\s+/).some((w) => glueWords.includes(w)))
+    ).toBe(false)
+
+    // 带版本形态同口径：REST API 2.0 整名丢弃，gRPC 1.62 版本保留
+    expect(extractTechs('接口走 REST API 2.0 与 gRPC 1.62。')).toEqual([
+      { name: 'gRPC', version: '1.62', kind: 'other' },
+    ])
+  })
+
+  it('多智能体框架识别为 framework，Top-50 和 Top-3 等指标参数被过滤', () => {
+    const input =
+      '多智能体编排层采用 AgentScope 与 DashScope 框架，检索命中率 Top-50 与召回评估 Top-3 指标显著提升。'
+    const techs = extractTechs(input)
+    expect(techs).toEqual([
+      { name: 'AgentScope', version: null, kind: 'framework' },
+      { name: 'DashScope', version: null, kind: 'framework' },
+    ])
+    expect(techs.some((t) => t.name.toLowerCase().includes('top'))).toBe(false)
+  })
+})
+
+describe('isDisallowedTech', () => {
+  it('数据格式、几何对象、基础类型与下划线表名被拦截，真实技术栈不被拦截', () => {
+    expect(isDisallowedTech('GeoJSON')).toBe(true)
+    expect(isDisallowedTech('JSON')).toBe(true)
+    expect(isDisallowedTech('XML')).toBe(true)
+    expect(isDisallowedTech('YAML')).toBe(true)
+    expect(isDisallowedTech('Protobuf')).toBe(true)
+    expect(isDisallowedTech('Polygon')).toBe(true)
+    expect(isDisallowedTech('MultiPolygon')).toBe(true)
+    expect(isDisallowedTech('Point')).toBe(true)
+    expect(isDisallowedTech('LineString')).toBe(true)
+    expect(isDisallowedTech('Geometry')).toBe(true)
+    expect(isDisallowedTech('String')).toBe(true)
+    expect(isDisallowedTech('Integer')).toBe(true)
+    expect(isDisallowedTech('BigDecimal')).toBe(true)
+    expect(isDisallowedTech('DDL')).toBe(true)
+    expect(isDisallowedTech('Table')).toBe(true)
+    expect(isDisallowedTech('correct_area_map')).toBe(true)
+    expect(isDisallowedTech('gis_area_map')).toBe(true)
+    expect(isDisallowedTech('Top-50')).toBe(true)
+    expect(isDisallowedTech('Top-3')).toBe(true)
+    expect(isDisallowedTech('Top-1')).toBe(true)
+    expect(isDisallowedTech('Top-K')).toBe(true)
+    expect(isDisallowedTech('Top-p')).toBe(true)
+    expect(isDisallowedTech('Top')).toBe(true)
+
+    expect(isDisallowedTech('Java')).toBe(false)
+    expect(isDisallowedTech('MongoDB')).toBe(false)
+    expect(isDisallowedTech('PostgreSQL')).toBe(false)
+    expect(isDisallowedTech('Redis')).toBe(false)
+    expect(isDisallowedTech('Spring Boot')).toBe(false)
+    expect(isDisallowedTech('AgentScope')).toBe(false)
+    expect(isDisallowedTech('DashScope')).toBe(false)
+  })
+
+  it('DISALLOWED_TECH_NAMES 包含关键禁用名单', () => {
+    expect(DISALLOWED_TECH_NAMES.has('geojson')).toBe(true)
+    expect(DISALLOWED_TECH_NAMES.has('polygon')).toBe(true)
+    expect(DISALLOWED_TECH_NAMES.has('bigdecimal')).toBe(true)
+    expect(DISALLOWED_TECH_NAMES.has('top')).toBe(true)
+  })
+
+  it('胶水词两级黑名单：全名级（Key/Value/ID/Token/URL/URI/Web/SDK/RPC）与词级拼接名拦截，真名不拦', () => {
+    // 全名级：单词即胶水词
+    expect(isDisallowedTech('Key')).toBe(true)
+    expect(isDisallowedTech('Value')).toBe(true)
+    expect(isDisallowedTech('ID')).toBe(true)
+    expect(isDisallowedTech('Token')).toBe(true)
+    expect(isDisallowedTech('URL')).toBe(true)
+    expect(isDisallowedTech('URI')).toBe(true)
+    expect(isDisallowedTech('Web')).toBe(true)
+    expect(isDisallowedTech('SDK')).toBe(true)
+    expect(isDisallowedTech('RPC')).toBe(true)
+    // 词级：含胶水词整词的拼接名整条丢弃（用户点名 Dubbo RPC / Web API）
+    expect(isDisallowedTech('Dubbo RPC')).toBe(true)
+    expect(isDisallowedTech('Web API')).toBe(true)
+    expect(isDisallowedTech('Trace ID')).toBe(true)
+    expect(isDisallowedTech('JWT Token')).toBe(true)
+    // 胶水词只是子串而非整词 → 真技术名不误杀
+    expect(isDisallowedTech('gRPC')).toBe(false)
+    expect(isDisallowedTech('OAuth2')).toBe(false)
+    expect(isDisallowedTech('Keycloak')).toBe(false)
+    expect(isDisallowedTech('WebSocket')).toBe(false)
+  })
 })
 
 describe('splitTuningSteps', () => {
@@ -244,6 +384,14 @@ describe('splitTuningSteps', () => {
     expect(splitTuningSteps('')).toEqual([])
   })
 
+  it('路径 C：调优措施包括 + 分号列举多步骤解析', () => {
+    const text = '系统设定目标延时控制在 10ms。调优措施包括：坐标越界时直接短路抛出异常，不进入空间计算；一级网点缺失时降级返回基础信息；二级网点异常时稳定输出999。'
+    const steps = splitTuningSteps(text)
+    expect(steps.length).toBeGreaterThanOrEqual(3)
+    expect(steps[0].kind).toBe('lead')
+    expect(steps.filter((s) => s.kind === 'action').length).toBe(3)
+  })
+
   it('超 2000 字只扫描前 2000 字；「统一是」不误伤', () => {
     const long = '背景交代。一是步骤一内容很多。二是步骤二内容很多。'.padEnd(2100, '好')
     expect(splitTuningSteps(long).map((s) => s.kind)).toEqual(['lead', 'action', 'action'])
@@ -252,6 +400,31 @@ describe('splitTuningSteps', () => {
     expect(unify.map((s) => s.kind)).toEqual(['lead', 'action', 'action'])
     expect(unify[0].title).toBe('大家统一是好消息')
     expect(() => splitTuningSteps('好'.repeat(3000))).not.toThrow()
+  })
+
+  it('路径 D：数字编号列表（1. / 2、句首形态）解析出流程卡', () => {
+    const text =
+      '2025年5月系统进入性能攻坚，压测发现P99响应时间高达9秒。' +
+      '1. 将OR-Tools首次解策略调整为路径最短启发式，缩短初始解构造时间；' +
+      '2、显式设定求解时限，避免大规模实例无限搜索；' +
+      '3. 开启并行搜索，利用多核算力探索解空间。' +
+      '复测显示，P99由9秒降至2.1秒，随后完成灰度上线。'
+    const steps = splitTuningSteps(text)
+    expect(steps.map((s) => s.kind)).toEqual(['lead', 'action', 'action', 'action', 'outcome'])
+    expect(steps[0].title).toContain('性能攻坚')
+    expect(steps.filter((s) => s.kind === 'action').map((a) => a.title)).toEqual([
+      '将OR-Tools首次解策略调整为路径最…',
+      '显式设定求解时限',
+      '开启并行搜索',
+    ])
+    expect(steps[4].metrics?.[0]).toMatchObject({ from: '9秒', to: '2.1秒', direction: 'down' })
+  })
+
+  it('路径 D 防误伤：版本号/小数不当编号，编号后直接标点无效', () => {
+    // 版本号（OR-Tools 9.11 / 3.5）不构成句首编号 → 无标记回退 []
+    expect(splitTuningSteps('我们选用OR-Tools 9.11求解VRPTW，配合OSRM 5.28预计算距离矩阵，整体性能良好。')).toEqual([])
+    // 编号后直接跟标点（「1.，」）→ 标记无效
+    expect(splitTuningSteps('背景一句。1.，2. 第二个措施描述内容。')).toEqual([])
   })
 })
 
@@ -304,6 +477,68 @@ describe('splitProblemPairs', () => {
     expect(b.pairs).toHaveLength(2)
     expect(b.pairs[0].problem).toBe('问题甲足够长了')
     expect(b.pairs[0].solution).toBe('我们解决甲。')
+  })
+
+  it('支持「问题1/对策1」与「【问题1】/【对策1】」格式解析', () => {
+    const textA =
+      '项目攻坚阶段解决了两个核心难点：\n' +
+      '问题1：超大规模门店订单使距离矩阵计算耗时不可控。对策1：我利用OSRM离线预计算门店间距离矩阵并缓存于Redis。\n' +
+      '问题2：城配业务约束复杂。对策2：我采用软时间窗惩罚与容量约束。'
+    const blockA = splitProblemPairs(textA)
+    expect(blockA.intro).toBe('项目攻坚阶段解决了两个核心难点：')
+    expect(blockA.pairs).toHaveLength(2)
+    expect(blockA.pairs[0].problem).toBe('超大规模门店订单使距离矩阵计算耗时不可控')
+    expect(blockA.pairs[0].solution).toBe('我利用OSRM离线预计算门店间距离矩阵并缓存于Redis。')
+    expect(blockA.pairs[1].problem).toBe('城配业务约束复杂')
+    expect(blockA.pairs[1].solution).toBe('我采用软时间窗惩罚与容量约束。')
+
+    const textB = '【问题1】模型偶发编造条款【对策1】切分与重排溯源【问题2】字段抽取准确率低【对策2】LoRA微调输出JSON'
+    const blockB = splitProblemPairs(textB)
+    expect(blockB.pairs).toHaveLength(2)
+    expect(blockB.pairs[0].problem).toBe('模型偶发编造条款')
+    expect(blockB.pairs[0].solution).toBe('切分与重排溯源')
+    expect(blockB.pairs[1].problem).toBe('字段抽取准确率低')
+    expect(blockB.pairs[1].solution).toBe('LoRA微调输出JSON')
+  })
+
+  it('支持「Q1/A1」与大小写混合格式解析', () => {
+    const text =
+      'Q1: 首Token延迟偏高。A1: 调整张量并行度与并发参数。\n' +
+      'Q2: 问答准确率不足。A2: 采用层次语义切分并强化重排溯源。'
+    const block = splitProblemPairs(text)
+    expect(block.pairs).toHaveLength(2)
+    expect(block.pairs[0].problem).toBe('首Token延迟偏高')
+    expect(block.pairs[0].solution).toBe('调整张量并行度与并发参数。')
+    expect(block.pairs[1].problem).toBe('问答准确率不足')
+    expect(block.pairs[1].solution).toBe('采用层次语义切分并强化重排溯源。')
+  })
+
+  it('支持「1./解决对策」、「1、/解决方案」与括号序号格式解析', () => {
+    const textA =
+      '1. 超大规模订单计算耗时高。解决对策：离线预计算距离矩阵。\n' +
+      '2. 装载率长期偏低。解决对策：引入三维装载校验闭环。'
+    const blockA = splitProblemPairs(textA)
+    expect(blockA.pairs).toHaveLength(2)
+    expect(blockA.pairs[0].problem).toBe('超大规模订单计算耗时高')
+    expect(blockA.pairs[0].solution).toBe('离线预计算距离矩阵。')
+
+    const textB =
+      '1、首Token延迟偏高。解决方案：启用前缀缓存与张量并行。\n' +
+      '2、问答准确率不足。解决方案：按标题层级切分并重排。'
+    const blockB = splitProblemPairs(textB)
+    expect(blockB.pairs).toHaveLength(2)
+    expect(blockB.pairs[0].problem).toBe('首Token延迟偏高')
+    expect(blockB.pairs[0].solution).toBe('启用前缀缓存与张量并行。')
+  })
+
+  it('支持「其一/其二」内嵌显式「解决对策」标记优先分割', () => {
+    const text =
+      '其一，超大规模订单导致计算耗时高。解决对策：我利用OSRM预计算矩阵。\n' +
+      '其二，装载率提升不及预期。解决对策：打通WMS数据建立反馈。'
+    const block = splitProblemPairs(text)
+    expect(block.pairs).toHaveLength(2)
+    expect(block.pairs[0].problem).toBe('超大规模订单导致计算耗时高')
+    expect(block.pairs[0].solution).toBe('我利用OSRM预计算矩阵。')
   })
 
   it('单标记/残缺枚举/超 2000 字 → 空块回退', () => {

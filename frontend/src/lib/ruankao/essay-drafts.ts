@@ -10,11 +10,27 @@ export interface RuankaoEssaySections {
   closing: string // 结尾 ~400
 }
 
+// 写作台草稿批注（ADR-018 附注：随草稿 localStorage，不落库不导出）。
+// offset 为段内 code point 下标（arguments 桶按整段字符串计）。
+export type DraftAnnotationStyle = 'wavy' | 'straight' | 'mark'
+export type DraftAnnotationColor = 'gold' | 'fern' | 'plum' | 'slate' | 'clay'
+
+export interface DraftAnnotation {
+  id: string
+  style: DraftAnnotationStyle
+  color: DraftAnnotationColor
+  quote: string
+  sectionKey: keyof RuankaoEssaySections
+  offset: number
+}
+
 export interface RuankaoEssayDraft {
   id: string
   title: string
   projectEnvId: string | null // 关联项目环境（固定件生成源）
   sections: RuankaoEssaySections
+  // 旧草稿无此字段（undefined 合法）；非法条目在加载时剔除，不弃整稿
+  annotations?: DraftAnnotation[]
   createdAt: string
   updatedAt: string
 }
@@ -44,6 +60,69 @@ export function createDraft(title = ''): RuankaoEssayDraft {
   }
 }
 
+export function createDraftAnnotation(
+  style: DraftAnnotationStyle,
+  color: DraftAnnotationColor,
+  quote: string,
+  sectionKey: DraftAnnotation['sectionKey'],
+  offset: number,
+): DraftAnnotation {
+  return {
+    id: `draft_annot:${newDraftId()}`,
+    style,
+    color,
+    quote,
+    sectionKey,
+    offset,
+  }
+}
+
+const DRAFT_ANNOTATION_STYLES = new Set(['wavy', 'straight', 'mark'])
+const DRAFT_ANNOTATION_COLORS = new Set(['gold', 'fern', 'plum', 'slate', 'clay'])
+const DRAFT_SECTION_KEYS = new Set([
+  'abstract',
+  'background',
+  'question2',
+  'arguments',
+  'closing',
+])
+
+/** 剔除非法批注条目，不弃整稿；旧草稿（无字段/非数组）返回空。 */
+export function sanitizeDraftAnnotations(value: unknown): DraftAnnotation[] {
+  if (!Array.isArray(value)) return []
+  const out: DraftAnnotation[] = []
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null) continue
+    const a = item as Record<string, unknown>
+    if (
+      typeof a.id !== 'string' ||
+      !a.id ||
+      typeof a.style !== 'string' ||
+      !DRAFT_ANNOTATION_STYLES.has(a.style) ||
+      typeof a.color !== 'string' ||
+      !DRAFT_ANNOTATION_COLORS.has(a.color) ||
+      typeof a.quote !== 'string' ||
+      !a.quote ||
+      typeof a.sectionKey !== 'string' ||
+      !DRAFT_SECTION_KEYS.has(a.sectionKey) ||
+      typeof a.offset !== 'number' ||
+      !Number.isInteger(a.offset) ||
+      a.offset < 0
+    ) {
+      continue
+    }
+    out.push({
+      id: a.id,
+      style: a.style as DraftAnnotationStyle,
+      color: a.color as DraftAnnotationColor,
+      quote: a.quote,
+      sectionKey: a.sectionKey as DraftAnnotation['sectionKey'],
+      offset: a.offset,
+    })
+  }
+  return out
+}
+
 function isValidDraft(value: unknown): value is RuankaoEssayDraft {
   if (typeof value !== 'object' || value === null) return false
   const draft = value as Record<string, unknown>
@@ -66,7 +145,10 @@ export function loadDrafts(): RuankaoEssayDraft[] {
     if (!raw) return []
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
-    return parsed.filter(isValidDraft)
+    return parsed.filter(isValidDraft).map((draft) => ({
+      ...draft,
+      annotations: sanitizeDraftAnnotations(draft.annotations),
+    }))
   } catch {
     // 解析失败回退空数组（本地存储损坏不阻塞写作台）
     return []

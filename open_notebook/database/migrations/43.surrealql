@@ -1,0 +1,2 @@
+DEFINE FIELD prd_content ON project_env TYPE option<string>;
+DEFINE FIELD prd_filename ON project_env TYPE option<string>;

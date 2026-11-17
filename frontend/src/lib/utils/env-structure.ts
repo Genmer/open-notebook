@@ -25,7 +25,7 @@ export type TechKind = 'solver' | 'model' | 'database' | 'framework' | 'cache' |
 export interface TechItem {
   /** 原文名（按首次出现排序）；英文整句残留时为通过词过滤的末词 */
   name: string
-  /** '9.11' / '3' / null（无版本段，卡片显示 '—'） */
+  /** '9.11' / '3' / null（无版本段） */
   version: string | null
   kind: TechKind
 }
@@ -248,14 +248,156 @@ export function extractEnvStats(background: string): StatItem[] {
 // ---------- 技术栈（只扫 tech_background，两轮抽取） ----------
 
 const VER_RE =
-  /([A-Za-z][A-Za-z0-9]*(?:[-._][A-Za-z0-9]+)*(?:\s+[A-Za-z][A-Za-z0-9]*(?:[-._][A-Za-z0-9]+)*)*)\s+(v?\d+(?:\.\d+){0,3})(?![A-Za-z0-9.])/g
+  /([A-Za-z][A-Za-z0-9]*(?:[-.][A-Za-z0-9]+)*(?:\s+[A-Za-z][A-Za-z0-9]*(?:[-.][A-Za-z0-9]+)*)*)\s+(v?\d+(?:\.\d+){0,3})(?![A-Za-z0-9.])/g
 const NAME_RE =
-  /[A-Za-z][A-Za-z0-9]*(?:[-._][A-Za-z0-9]+)*(?:\s+[A-Za-z][A-Za-z0-9]*(?:[-._][A-Za-z0-9]+)*)*/g
+  /[A-Za-z][A-Za-z0-9]*(?:[-.][A-Za-z0-9]+)*(?:\s+[A-Za-z][A-Za-z0-9]*(?:[-.][A-Za-z0-9]+)*)*/g
 
-// 词过滤：≤4 词且每词含大写字母或 -._（杀英文半句误吞）
+// 词过滤：≤4 词且每词含大写字母或 -.（去除下划线匹配，杀英文半句误吞）
 const wordsOk = (name: string) => {
   const ws = name.split(/\s+/)
-  return ws.length <= 4 && ws.every((w) => /[A-Z._-]/.test(w))
+  return ws.length <= 4 && ws.every((w) => /[A-Z.-]/.test(w))
+}
+
+export const DISALLOWED_TECH_NAMES: ReadonlySet<string> = new Set([
+  // 数据格式与序列化
+  'geojson',
+  'json',
+  'xml',
+  'yaml',
+  'yml',
+  'protobuf',
+  'proto',
+  'csv',
+  'bson',
+
+  // 空间几何对象类型 (GIS / GeoJSON / WKT)
+  'polygon',
+  'multipolygon',
+  'point',
+  'multipoint',
+  'linestring',
+  'multilinestring',
+  'geometry',
+  'geometrycollection',
+  'feature',
+  'featurecollection',
+
+  // 基础数据类型 / 语言及数据库类型
+  'string',
+  'integer',
+  'int',
+  'bigdecimal',
+  'bigint',
+  'tinyint',
+  'smallint',
+  'long',
+  'short',
+  'byte',
+  'double',
+  'float',
+  'decimal',
+  'numeric',
+  'boolean',
+  'bool',
+  'char',
+  'varchar',
+  'text',
+  'clob',
+  'blob',
+  'date',
+  'datetime',
+  'timestamp',
+
+  // DDL / DML / SQL 关键字及表结构名词
+  'ddl',
+  'dml',
+  'dql',
+  'dcl',
+  'table',
+  'database',
+  'view',
+  'index',
+  'trigger',
+  'procedure',
+  'function',
+  'schema',
+  'primary key',
+  'foreign key',
+  'constraint',
+  'unique',
+  'default',
+  'null',
+  'not null',
+  'create',
+  'alter',
+  'drop',
+  'truncate',
+  'select',
+  'insert',
+  'update',
+  'delete',
+  'top',
+
+  // 泛化胶水词：单独或拼在真名后都不是技术（用户点名 Key / Web API / Dubbo RPC）
+  'key',
+  'value',
+  'id',
+  'token',
+  'url',
+  'uri',
+  'web api',
+  'api',
+  'rpc',
+  'web',
+  'sdk',
+])
+
+const DISALLOWED_DATA_OR_GEOMETRY_WORDS = new Set([
+  'geojson',
+  'json',
+  'xml',
+  'yaml',
+  'yml',
+  'protobuf',
+  'proto',
+  'polygon',
+  'multipolygon',
+  'point',
+  'multipoint',
+  'linestring',
+  'multilinestring',
+  'geometry',
+  'geometrycollection',
+  'string',
+  'integer',
+  'bigdecimal',
+  'bigint',
+  'varchar',
+  // 胶水词按词匹配：Dubbo RPC / Web API 这类拼接名整条丢弃
+  'key',
+  'value',
+  'id',
+  'token',
+  'url',
+  'uri',
+  'api',
+  'rpc',
+  'web',
+  'sdk',
+])
+
+const TOP_METRIC_RE = /^top(-[a-z0-9]+)?$/
+
+export function isDisallowedTech(name: string): boolean {
+  const trimmed = name.trim()
+  if (!trimmed) return true
+  if (trimmed.includes('_')) return true
+  const lower = trimmed.toLowerCase()
+  if (DISALLOWED_TECH_NAMES.has(lower)) return true
+  if (TOP_METRIC_RE.test(lower)) return true
+  const words = lower.split(/\s+/)
+  if (words.some((w) => TOP_METRIC_RE.test(w) || DISALLOWED_DATA_OR_GEOMETRY_WORDS.has(w))) return true
+  return false
 }
 
 const KIND_MATCHERS: ReadonlyArray<readonly [TechKind, RegExp]> = [
@@ -266,7 +408,7 @@ const KIND_MATCHERS: ReadonlyArray<readonly [TechKind, RegExp]> = [
   ['database', /postgres|mysql|mongo|milvus|surreal|clickhouse|sqlite|oracle|elasticsearch|faiss/],
   [
     'framework',
-    /spring|vllm|fastapi|django|flask|netty|kafka|rabbitmq|rocketmq|kubernetes|k8s|docker|vue|react|next/,
+    /spring|vllm|fastapi|django|flask|netty|kafka|rabbitmq|rocketmq|kubernetes|k8s|docker|vue|react|next|agentscope|langchain|autogen|crewai|llamaindex|langgraph|dashscope/,
   ],
 ]
 
@@ -277,6 +419,14 @@ export function extractTechs(techBackground: string): TechItem[] {
   for (const m of text.matchAll(VER_RE)) {
     let name: string = m[1] ?? ''
     const version = m[2] ?? ''
+    const start = m.index ?? 0
+    const end = start + (m[0]?.length ?? 0)
+
+    // 拦截包含下划线的变量名/表名模式
+    if ((start > 0 && text[start - 1] === '_') || (end < text.length && text[end] === '_')) {
+      continue
+    }
+
     // 版本号本身是年份 → 丢弃，且名称入假名黑名单（防「Spring 2024年度」的 Spring）
     if (/^\d{4}$/.test(version) && +version >= 1900 && +version <= 2099) {
       yearBlacklist.add(name.toLowerCase())
@@ -284,21 +434,31 @@ export function extractTechs(techBackground: string): TechItem[] {
     }
     if (!wordsOk(name)) name = name.split(/\s+/).pop() ?? name // 半句名退化为末词
     if (!wordsOk(name)) continue
+    if (isDisallowedTech(name)) continue
     if (yearBlacklist.has(name.toLowerCase())) continue
     const key = name.toLowerCase()
-    if (!byName.has(key)) byName.set(key, { name, version, index: m.index ?? 0 })
+    if (!byName.has(key)) byName.set(key, { name, version, index: start })
   }
   for (const m of text.matchAll(NAME_RE)) {
     const name = m[0]
+    const start = m.index ?? 0
+    const end = start + name.length
+
+    // 拦截包含下划线的变量名/表名模式（如 correct_area_map, gis_area_map 等）
+    if ((start > 0 && text[start - 1] === '_') || (end < text.length && text[end] === '_')) {
+      continue
+    }
+
     if (/^[A-Z]+$/.test(name)) continue // 纯大写缩写（VRPTW/RAG/AI）
     const words = name.split(/\s+/)
     if (words.length > 4) continue
-    if (words.some((w) => !/[A-Z._-]/.test(w))) continue
+    if (words.some((w) => !/[A-Z.-]/.test(w))) continue
     if (name.length > 40) continue
+    if (isDisallowedTech(name)) continue
     if (yearBlacklist.has(name.toLowerCase())) continue
     const key = name.toLowerCase()
     if ([...byName.keys()].some((k) => k.includes(key) || key.includes(k))) continue
-    if (!byName.has(key)) byName.set(key, { name, version: null, index: m.index ?? 0 })
+    if (!byName.has(key)) byName.set(key, { name, version: null, index: start })
   }
   return [...byName.values()]
     .sort((a, b) => a.index - b.index)
@@ -318,6 +478,8 @@ const SEP_MAJOR = '。；：！？!?\\n'
 const ENUM_MARK = new RegExp('(?<=^|[' + SEP_MARK + '])\\s*(?:其[一二三四五六][，,]?|[一二三四五]是)', 'g')
 const MAJOR_SPLIT = new RegExp('(?<=[' + SEP_MAJOR + '])')
 const TAIL_MARK = /^(?:随后|最终|至此|复测|经复测)/
+// 数字编号列表标记：句首/行首的「1. / 2、」（(?!\d) 排除版本号/日期小数）
+const NUM_LIST_MARK = /(?<=^|[\n。；])\s{0,2}(?:[1-9]|10)[.、](?!\d)/g
 
 const sentencesOf = (t: string) => t.split(MAJOR_SPLIT).filter((x) => x.trim())
 
@@ -411,14 +573,44 @@ export function splitTuningSteps(tuningProcess: string): FlowStep[] {
     const sents = sentencesOf(scan)
     const hitAt = sents.map((s) => /^针对([^，。]{4,40}?)(?:的)?问题[，,]/.exec(s))
     const idx = hitAt.map((m, i) => (m ? i : -1)).filter((i) => i >= 0)
-    if (idx.length < 2) return []
-    head = sents.slice(0, idx[0]).join('')
-    for (let k = 0; k < idx.length; k++) {
-      const from = idx[k]
-      const to = k + 1 < idx.length ? idx[k + 1] : sents.length
-      const m = hitAt[from]
-      const body = sents[from].slice(m?.[0].length ?? 0) + sents.slice(from + 1, to).join('')
-      rawActions.push({ title: capTitle(m?.[1] ?? ''), body: body.trim() })
+    if (idx.length >= 2) {
+      head = sents.slice(0, idx[0]).join('')
+      for (let k = 0; k < idx.length; k++) {
+        const from = idx[k]
+        const to = k + 1 < idx.length ? idx[k + 1] : sents.length
+        const m = hitAt[from]
+        const body = sents[from].slice(m?.[0].length ?? 0) + sents.slice(from + 1, to).join('')
+        rawActions.push({ title: capTitle(m?.[1] ?? ''), body: body.trim() })
+      }
+    } else {
+      // 路径 C：分号措施列举（如：调优措施包括：步骤A；步骤B；步骤C）
+      const listMatch = /(?:调优措施|优化措施|具体措施|解决措施|调优手段|优化策略)(?:包括|如下|主要有|为)?[:：]/.exec(scan)
+      if (listMatch) {
+        head = scan.slice(0, listMatch.index)
+        const afterText = scan.slice(listMatch.index + listMatch[0].length)
+        const parts = afterText.split(/[；;]/).map((p) => p.trim()).filter((p) => p.length >= 4)
+        if (parts.length >= 2) {
+          for (const part of parts) {
+            rawActions.push(part)
+          }
+        }
+      }
+      if (!rawActions.length) {
+        // 路径 D：阿拉伯数字编号列表（LLM 常见「1. 措施；2. 措施」句首/行首形态）
+        const numMarks = [...scan.matchAll(NUM_LIST_MARK)].filter((m) => {
+          const after = scan[(m.index ?? 0) + m[0].length]
+          return after !== undefined && !'，。；：、,\n'.includes(after)
+        })
+        if (numMarks.length >= 2) {
+          head = scan.slice(0, numMarks[0].index ?? 0)
+          for (let i = 0; i < numMarks.length; i++) {
+            const from = (numMarks[i].index ?? 0) + numMarks[i][0].length
+            const to = i + 1 < numMarks.length ? (numMarks[i + 1].index ?? 0) : scan.length
+            const seg = scan.slice(from, to).trim()
+            if (seg) rawActions.push(seg)
+          }
+        }
+      }
     }
   }
   // 收尾剥离只作用于最后一个 action 的 body（句子级），title 不参与
@@ -462,10 +654,51 @@ export function splitTuningSteps(tuningProcess: string): FlowStep[] {
 
 // ---------- 问题→解决配对 ----------
 
+const PROBLEM_MARK = new RegExp(
+  '(?:(?<=^|[' +
+    SEP_MARK +
+    '])\\s*(?:问题\\s*([1-9一二三四五六七八九十]|\\d{1,2})\\s*[:：、.，,]?|问题\\s*[:：、])|(?:【|\\(|（|\\[)\\s*问题\\s*([1-9一二三四五六七八九十]|\\d{1,2})?\\s*(?:】|\\)|）|\\]))',
+  'g'
+)
+
+const Q_MARK = new RegExp(
+  '(?:(?<=^|[' +
+    SEP_MARK +
+    '])\\s*(?:Q\\s*([1-9一二三四五六七八九十]|\\d{1,2})\\s*[:：、.，,]?|Q\\s*[:：、])|(?:【|\\(|（|\\[)\\s*Q\\s*([1-9一二三四五六七八九十]|\\d{1,2})?\\s*(?:】|\\)|）|\\]))',
+  'gi'
+)
+
+const NUMBERED_MARK = new RegExp(
+  '(?:(?<=^[\\s]*|[\\n。；！？!?]\\s*|\\s+)(?:[1-9]|10)[.、](?![0-9])|(?:【|\\(|（|\\[)(?:[1-9]|10)(?:】|\\)|）|\\])|(?<=^[\\s]*|[\\n。；！？!?]\\s*|\\s+)[一二三四五六七八九十]、)',
+  'g'
+)
+
+const SOLUTION_SEP =
+  /(?:(?:【|\(|（|\[)\s*(?:解决对策|解决方案|解决措施|架构方案|优化对策|对策|方案|A|Answer)\s*([1-9一二三四五六七八九十]|\d{1,2})?\s*(?:】|\)|）|\])|(?:(?<=[。；;，,\n\s]|^)\s*(?:解决对策|解决方案|解决措施|架构方案|优化对策|对策|方案|A|Answer)\s*([1-9一二三四五六七八九十]|\d{1,2})?\s*[:：、.是为]))\s*/i
+
+function filterValidMarks(text: string, regex: RegExp): RegExpMatchArray[] {
+  return [...text.matchAll(regex)].filter((m) => {
+    const after = text[(m.index ?? 0) + m[0].length]
+    return after !== undefined && !'，。；：、,\n'.includes(after)
+  })
+}
+
+function findProblemItemMarks(text: string): RegExpMatchArray[] {
+  const pMarks = filterValidMarks(text, PROBLEM_MARK)
+  if (pMarks.length >= 2) return pMarks
+  const qMarks = filterValidMarks(text, Q_MARK)
+  if (qMarks.length >= 2) return qMarks
+  const enumMarks = filterValidMarks(text, ENUM_MARK)
+  if (enumMarks.length >= 2) return enumMarks
+  const numMarks = filterValidMarks(text, NUMBERED_MARK)
+  if (numMarks.length >= 2) return numMarks
+  return []
+}
+
 export function splitProblemPairs(problemsSolutions: string): ProblemPairBlock {
   const text = (problemsSolutions || '').trim()
   if (!text || text.length > SCAN_LIMIT) return { intro: '', pairs: [] }
-  const marks = validMarks(text)
+  const marks = findProblemItemMarks(text)
   if (marks.length < 2) return { intro: '', pairs: [] }
   const intro = text.slice(0, marks[0].index ?? 0).trim()
   const segs: string[] = []
@@ -477,12 +710,27 @@ export function splitProblemPairs(problemsSolutions: string): ProblemPairBlock {
   }
   if (segs.length < 2 || segs.length > 6) return { intro: '', pairs: [] }
   const pairs = segs.map((seg): ProblemPair => {
+    // 策略 1：显式对策/方案标记（解决对策 / 解决方案 / 对策1 / A1 等）
+    const solMatch = SOLUTION_SEP.exec(seg)
+    if (solMatch && solMatch.index !== undefined) {
+      let p = seg.slice(0, solMatch.index).trim().replace(/[。；;：:，,]$/, '')
+      p = p.replace(
+        /^(?:(?:【|\(|（)?\s*(?:问题|Question|Q)\s*([1-9一二三四五六七八九十]|\d{1,2})?\s*(?:】|\)|）)?\s*[:：、.，,]?)\s*/i,
+        ''
+      )
+      const s = seg.slice(solMatch.index + solMatch[0].length).trim()
+      if (p.length >= 2 && s.length >= 2) {
+        return { problem: p, solution: s }
+      }
+    }
+    // 策略 2：首个句号分隔
     const dot = seg.indexOf('。')
     if (dot > 0) {
       const p = seg.slice(0, dot)
       const s = seg.slice(dot + 1).trim()
       if (p.length >= 6 && s.length >= 6) return { problem: p, solution: s }
     }
+    // 策略 3：人称代词转折（我们 / 我）
     const cw = /(，|,|\n)\s*(我们|我)/.exec(seg)
     if (cw && seg.slice(0, cw.index).length >= 6) {
       return { problem: seg.slice(0, cw.index), solution: seg.slice(cw.index + 1).trim() }

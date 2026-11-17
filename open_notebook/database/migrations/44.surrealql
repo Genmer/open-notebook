@@ -1,0 +1,5 @@
+-- 创造模式（生成素材流）：逐框持久化草稿与收口后的技术栈卡片；
+-- FLEXIBLE 的原因同 37/38（strict object 会静默丢自由 dict 写入，
+-- SurrealDB v2.6.5）。
+DEFINE FIELD creation_draft ON TABLE project_env FLEXIBLE TYPE option<object>;
+DEFINE FIELD tech_cards ON TABLE project_env FLEXIBLE TYPE option<object>;

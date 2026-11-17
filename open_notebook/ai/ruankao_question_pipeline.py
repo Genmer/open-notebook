@@ -212,8 +212,10 @@ async def render_question_breakdown(
 
 async def resolve_concept_knowledge(
     title: str, q2: str, domain: str = ""
-) -> Optional[str]:
+) -> tuple[str, str]:
     """Resolve authoritative concept points for Question-2 via local cache or web search.
+    Returns (text, status) with status one of cache | web | unavailable — the
+    UI surfaces it so the candidate can tell whether verification really ran.
     Per ADR-017, this operates strictly on generic public concepts (never touches model essays).
     """
     clean_title = re.sub(r"^论\s*", "", title).strip()
@@ -224,7 +226,7 @@ async def resolve_concept_knowledge(
     ).strip()
     concept_key = clean_title or title
     if not concept_key:
-        return None
+        return "", "unavailable"
 
     # 1. 优先查本地知识库缓存
     try:
@@ -235,7 +237,7 @@ async def resolve_concept_knowledge(
             points = item.get("key_points") or []
             pts_str = "；".join(points) if isinstance(points, list) else str(points)
             logger.info(f"Hit Ruankao concept cache for: {concept_key}")
-            return f"概念定义：{def_text}\n核心考点组成：{pts_str}"
+            return f"概念定义：{def_text}\n核心考点组成：{pts_str}", "cache"
     except Exception as e:
         logger.warning(f"Ruankao concept cache lookup error: {e}")
 
@@ -261,11 +263,11 @@ async def resolve_concept_knowledge(
                 logger.info(f"Saved new Ruankao concept cache for: {concept_key}")
             except Exception as save_err:
                 logger.warning(f"Failed to cache ruankao concept: {save_err}")
-            return f"权威联网核验参考：\n{snippets[:400]}"
+            return f"权威联网核验参考：\n{snippets[:400]}", "web"
     except Exception as e:
         logger.warning(f"Web search for concept {concept_key} failed: {e}")
 
-    return None
+    return "", "unavailable"
 
 
 async def render_question_q2_points(
@@ -282,8 +284,11 @@ async def render_question_q2_points(
     """Method-point skeleton for the question-2 paragraph; never persisted by
     this call — the prose itself must be written by the candidate."""
     effective_note = note or ""
+    concept_verification = "unavailable"
     try:
-        verified_concept = await resolve_concept_knowledge(title, q2, domain)
+        verified_concept, concept_verification = await resolve_concept_knowledge(
+            title, q2, domain
+        )
         if verified_concept:
             prefix = "【权威概念规范与要点（经联网核验/知识库）】"
             if effective_note:
@@ -292,6 +297,7 @@ async def render_question_q2_points(
                 effective_note = f"{prefix}\n{verified_concept}"
     except Exception as e:
         logger.warning(f"Concept verification error in q2_points: {e}")
+        concept_verification = "unavailable"
 
     parsed = await _invoke_json(
         "ruankao/question_q2_points",
@@ -310,6 +316,7 @@ async def render_question_q2_points(
         "framework": parsed.framework.strip(),
         "points": [point.model_dump() for point in parsed.points],
         "outline_hint": parsed.outline_hint.strip(),
+        "concept_verification": concept_verification,
     }
 
 

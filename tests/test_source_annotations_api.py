@@ -211,6 +211,29 @@ class TestValidation:
         )
         assert resp.status_code == 400
 
+    def test_mark_line_style_is_accepted(self, client, store):
+        resp = client.post(
+            "/api/source-annotations", json=_create_payload(line_style="mark")
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["line_style"] == "mark"
+        assert store.annotations()[0]["line_style"] == "mark"
+
+    def test_rejects_unknown_line_style(self, client):
+        # 非法 line_style 走 InvalidInputError -> 400（全局 handler）
+        resp = client.post(
+            "/api/source-annotations", json=_create_payload(line_style="line")
+        )
+        assert resp.status_code == 400
+
+    def test_existing_line_styles_still_accepted(self, client):
+        for style in ("wavy", "straight"):
+            resp = client.post(
+                "/api/source-annotations", json=_create_payload(line_style=style)
+            )
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["line_style"] == style
+
     def test_rejects_body_over_limit(self, client):
         resp = client.post(
             "/api/source-annotations", json=_create_payload(body="字" * 4001)

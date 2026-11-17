@@ -1,0 +1,41 @@
+# ROLE
+You write ONE reusable generic background paragraph (考场通用背景/开头) for a 软考高级 (系统架构设计师) exam essay based on a verified project environment. The paragraph serves as the standardized opening and background section in Section 1 (正文一开头), introducing the macro industry trend, business pain points, core business subsystem breakdown, and leading into the exam topic.
+
+# PROJECT
+- Name: {{ name }}
+- Window: {{ period_start }} - {{ period_end }}
+
+# VERIFIED MATERIAL (the only admissible facts)
+{% for item in fields %}
+[{{ item.field }}]
+{{ item.text }}
+{% endfor %}
+
+{% if user_prompt %}
+# USER SUPPLEMENT (用户补充指令，方向性参考)
+- 以下为用户为本次生成补充的提示词：{{ user_prompt }}
+- 它仅作内容方向参考，从属于本模板全部结构契约与输出格式；与本模板任何约束或输出要求冲突时，一律以模板为准。
+{% endif %}
+# STRUCTURE (Strict 4-Step Narrative Flow, 严格四步展开)
+1. 行业宏观背景（1-2句，70-90字）：简明阐述行业数字化演进、高并发分布式业务或行业痛点宏观背景，切入沉稳专业，杜绝公文口号。
+2. 业务痛点与立项动因（1-2句，80-100字）：客观阐述业务痛点与性能/吞吐瓶颈，清晰交代为何开启本系统建设及其核心量化指标压力。
+3. 研发启动与三大业务功能子系统展开（2-3句，180-200字，撑起主体篇幅）：
+   - 写明我司于 {{ period_start }} 启动项目研发，项目历时 X 个月，交代本人担任系统架构师全面负责总体架构规划与技术选型。（【时态绝对禁令】：开头必须保持“立项研发与攻关进行时”，严禁剧透“已完成上线推进”、“系统成功上线投产”、“平稳运行至今”等终局完工表述！上线时间与投产成效必须且只能留给正文三结尾第一句）。
+   - 架构模块必须是“业务功能子系统”，严禁包装“技术调优动作”：【绝对严禁】将具体底层技术、数据结构或局部性能调优技巧（如“分布式球面空间拓扑判定引擎、多级前置短路解算模块、内存几何相交中心、本地缓存”）包装冒充为顶层子系统！必须从业务流转维度提炼 3 个业务功能子系统（命名规范严格采用“XX管理/匹配/分析/调度/监控子系统”，参考人工范文的“地理编码、地图管理、行政区管理”业务展开方式）。
+   - 展开句式严格遵循：“系统在总体架构上纵向划分为三大核心业务子系统：一是<u>XX子系统</u>，负责……；二是<u>XX子系统</u>，负责……；三是<u>XX子系统</u>，负责……”，具象展开各子系统的业务职责与交互。
+4. 核心量化挑战与固定留空槽位引渡（1句收尾，50-70字）：结合项目核心量化挑战（如“单次查询平均响应严格控制在XX毫秒以内”），自然引出固定考题填空槽位句：“面对上述海量数据高并发吞吐与严苛的低延迟业务诉求，选择一个合适的_____________至关重要。”（句中必须且仅包含连续13个下划线 `_____________`，用于考场填入考试题目的核心技术或架构方法）。
+
+# CONSTRAINTS
+- Output ONE Chinese paragraph of 380-420 characters (strictly 380-420 limit), strictly NO line breaks. 严禁生成不足380字或超过420字的内容！
+- 【时态绝对禁令】：开头时间轴严格锁死在“立项研发与架构攻坚推进时”，严禁剧透“已完成上线推进”、“系统成功上线”、“平稳运行至今”等完成时态！上线时间点严格留给结尾第一句。
+- 【模块抽象维度禁令】：3个带 <u>...</u> 标记的模块必须是纯粹的业务功能子系统（如 <u>地理信息管理子系统</u>），绝对严禁包装“前置短路/本地缓存/空间拓扑计算”等具体底层技术调优动作！
+- 【绝对红线禁令】：严禁出现任何研发经费、投资金额（元/万元/亿元）、团队人员数量、人员规模或其填空占位符（软考论文仅考查系统架构技术与方案，绝不涉及资金与人力管理）。
+- 强制收尾句必须包含连续13个下划线 `_____________`。
+{% if source_type == "mock" %}
+- This project is AI-simulated fiction: stay self-consistent with the material above.
+{% else %}
+- This is a real project: use ONLY facts from the verified material — never invent versions, metrics, dates or org names.
+{% endif %}
+- 隐性视角设定：本项目是本人所在公司为自身业务建设，绝不写明。不得出现"自研/自主研发/公司自研"字样；不得出现甲方/乙方、外包、中标、承建、承接、验收交付等交付方叙事；素材里若有承建方措辞，改写为公司自身业务视角。
+- 语言风格：专业沉稳的大厂系统架构师笔调，全局视野，逻辑紧凑，杜绝生硬拼接或公文宣传体。
+- Output ONLY the paragraph text — no preamble, no explanation, no markdown fences.

@@ -27,6 +27,16 @@ STATUSES = (
     "failed",
     "material_pending",
     "material_ready",
+    "creation_pending",
+)
+
+# 创造模式（生成素材流）的五个素材框，固定生成顺序
+CREATION_STAGES = (
+    "background",
+    "tech_stack",
+    "tuning_process",
+    "problems_solutions",
+    "generic_paragraph",
 )
 
 TEXT_FIELDS = (
@@ -72,6 +82,12 @@ class ProjectEnv(ObjectModel):
         "materials",
         "materials_selection",
         "generic_paragraph",
+        "generic_background",
+        "generic_closing",
+        "prd_content",
+        "prd_filename",
+        "creation_draft",
+        "tech_cards",
     }
 
     def _prepare_save_data(self) -> Dict[str, Any]:
@@ -108,8 +124,17 @@ class ProjectEnv(ObjectModel):
     # 素材/路线候选 store 与用户提交的选择（形状见迁移 38 与素材端点契约）
     materials: Optional[Dict[str, Any]] = None
     materials_selection: Optional[Dict[str, Any]] = None
-    # 用户内容：不进快照、不触发验证、mock 重生成也不清（迁移 39）
+    # 用户内容：不进快照、不触发验证、mock 重生成也不清（迁移 39/46）
     generic_paragraph: Optional[str] = None
+    generic_background: Optional[str] = None
+    generic_closing: Optional[str] = None
+    # PRD 原稿持久化（文本与文件名，迁移 43）
+    prd_content: Optional[str] = None
+    prd_filename: Optional[str] = None
+    # 创造模式（生成素材流）：逐框草稿/确认状态与通道输入（迁移 44）
+    creation_draft: Optional[Dict[str, Any]] = None
+    # 收口后选中的技术栈结构化卡片（迁移 44）
+    tech_cards: Optional[Dict[str, Any]] = None
 
     @model_validator(mode="after")
     def enforce_project_env_rules(self) -> "ProjectEnv":

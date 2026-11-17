@@ -1,6 +1,6 @@
 'use client'
 
-import { Brain, Database, Layers, Package, Route, Sigma, Zap } from 'lucide-react'
+import { Brain, Check, Database, Layers, Package, Route, Sigma, Zap } from 'lucide-react'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { cn } from '@/lib/utils'
 import type { TechItem, TechKind } from '@/lib/utils/env-structure'
@@ -22,12 +22,33 @@ export interface TechStackCardsProps {
   items: TechItem[]
   accent: ReturnType<typeof accentOf>
   narrative: string
+  // --- 创造模式技术栈选择器专用；全部缺省时渲染与既有用法一致 ---
+  // 可勾选模式：卡片变按钮，点击 onToggleCard 切换勾选
+  selectable?: boolean
+  selectedNames?: ReadonlySet<string>
+  onToggleCard?: (name: string) => void
+  // 需要带「新」高亮的卡名集合（增量补卡后新到的卡）
+  newNames?: ReadonlySet<string>
+  // glossary 未命中时按卡名回退的 hover 说明
+  descriptions?: Record<string, string>
+  // 选择器不截断到 8 张（保存上限 32 张全量可勾）
+  showAll?: boolean
 }
 
-export function TechStackCards({ items, accent, narrative }: TechStackCardsProps) {
+export function TechStackCards({
+  items,
+  accent,
+  narrative,
+  selectable = false,
+  selectedNames,
+  onToggleCard,
+  newNames,
+  descriptions,
+  showAll = false,
+}: TechStackCardsProps) {
   const { t } = useTranslation()
-  const shown = items.slice(0, 8)
-  const overflow = items.slice(8)
+  const shown = showAll ? items : items.slice(0, 8)
+  const overflow = showAll ? [] : items.slice(8)
   return (
     <section data-testid="env-detail-tech">
       <h4 className="mb-2 text-xs font-medium text-muted-foreground">
@@ -39,9 +60,67 @@ export function TechStackCards({ items, accent, narrative }: TechStackCardsProps
           // hover 解释走静态术语表：命中词条时 title = 完整名 + 换行 + 解释（t 查不到回退空串），
           // 未命中保持 title = 原技术名 行为不变（overflow 卡不参与，title 仍为纯名字列表）。
           const glossaryKey = glossaryKeyFor(tech.name)
-          const hint = glossaryKey
+          const glossaryHint = glossaryKey
             ? t(`projectEnvs.glossary.${glossaryKey}`, { defaultValue: '' })
             : ''
+          const hint = glossaryHint || (descriptions?.[tech.name] ?? '').trim()
+          const selected = selectable ? (selectedNames?.has(tech.name) ?? true) : true
+          const isNew = newNames?.has(tech.name) ?? false
+          if (selectable) {
+            return (
+              <button
+                key={tech.name}
+                type="button"
+                data-testid="env-detail-tech-card"
+                aria-pressed={selected}
+                onClick={() => onToggleCard?.(tech.name)}
+                title={hint ? `${tech.name}\n${hint}` : tech.name}
+                className={cn(
+                  'flex cursor-pointer items-center gap-2 rounded-lg border bg-card p-2.5 text-left transition-all',
+                  selected
+                    ? 'border-fern/60 ring-1 ring-fern/30'
+                    : 'border-border opacity-55 hover:opacity-100'
+                )}
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    'flex size-8 shrink-0 items-center justify-center rounded-md',
+                    accent.tile
+                  )}
+                >
+                  <Icon className="size-4" strokeWidth={1.5} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium">
+                    {tech.name}
+                  </span>
+                  {Boolean(tech.version?.trim()) && (
+                    <span className="mt-0.5 block truncate font-mono text-[11px] tabular-nums text-muted-foreground">
+                      {tech.version}
+                    </span>
+                  )}
+                </div>
+                {isNew && (
+                  <span
+                    className="rounded-sm bg-teal-tint px-1 py-0.5 text-[10px] font-medium text-teal"
+                    data-testid="tech-card-new"
+                  >
+                    {t('projectEnvs.creation.newCardBadge')}
+                  </span>
+                )}
+                <span
+                  aria-hidden
+                  className={cn(
+                    'flex size-4 shrink-0 items-center justify-center rounded-full border',
+                    selected ? 'border-fern bg-fern text-white' : 'border-muted-foreground/40'
+                  )}
+                >
+                  {selected && <Check className="size-2.5 stroke-[3]" />}
+                </span>
+              </button>
+            )
+          }
           return (
             <div
               key={tech.name}
@@ -64,9 +143,11 @@ export function TechStackCards({ items, accent, narrative }: TechStackCardsProps
                 >
                   {tech.name}
                 </span>
-                <span className="mt-0.5 block truncate font-mono text-[11px] tabular-nums text-muted-foreground">
-                  {tech.version ?? '—'}
-                </span>
+                {Boolean(tech.version?.trim()) && (
+                  <span className="mt-0.5 block truncate font-mono text-[11px] tabular-nums text-muted-foreground">
+                    {tech.version}
+                  </span>
+                )}
               </div>
             </div>
           )

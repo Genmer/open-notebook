@@ -342,3 +342,28 @@ describe('AddSourceDialog default folder context', () => {
     )
   })
 })
+
+describe('AddSourceDialog viewport overflow prevention layout', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    notebooksMock.mockReturnValue([{ id: 'notebook:n1', name: 'N1', created: null, updated: null }])
+  })
+
+  it('should_apply_max_height_and_overflow_hidden_to_dialog_content_when_open', () => {
+    render(<AddSourceDialog open onOpenChange={vi.fn()} />)
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.className).toContain('max-h-[85vh]')
+    expect(dialog.className).toContain('overflow-hidden')
+    expect(dialog.className).toContain('flex-col')
+  })
+
+  it('should_keep_navigation_bar_shrink_proof_and_sticky_when_rendered', () => {
+    render(<AddSourceDialog open onOpenChange={vi.fn()} />)
+    const cancelBtn = screen.getByRole('button', { name: 'common.cancel' })
+    const navBar = cancelBtn.parentElement
+    expect(navBar).not.toBeNull()
+    expect(navBar?.className).toContain('shrink-0')
+    expect(navBar?.className).toContain('border-t')
+    expect(navBar?.className).toContain('bg-card')
+  })
+})

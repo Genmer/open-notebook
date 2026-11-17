@@ -591,3 +591,80 @@ next build 生产构建需联网拉 Google Fonts，本机直连不通导致构�
 - [x] **写作台容量仪表**：五泳道单轨容量条（Σ目标 2700，段色/偏多/超限填色 + 图例图标文字双通道 + aria 进度条语义）+ 正文合计大字四态（恰 2500 显「已达硬上限」）+ 段卡目标区间徽标与占全文百分比 + 「论文完整度 k/5 段达标」未达标 chips（不阻断发教练）；旧三态守卫逐字节保留，仅 guardBody 红锁收紧 ≥2500。
 - [x] **行业画像语料深化**：67 篇池内范文逐篇提炼聚合出 40 行业画像（项目形态/技术栈/业务流程），TS/Python 双镜像 parity 钉扎，五主链注入 industry_profile + 五模板独立条件块（旁路不注入、无画像行业逐字节退化）；dev-time 校验器守红线（形状/标记词/数字/≥12 字 n-gram/可溯源）；前端 hover 有画像 5 行/无画像同旧。
 - [x] **文件夹右键复制三项**：Gemini 左栏文件夹菜单新增复制名称/相对路径/绝对路径（绝对路径恒置灰——文件夹无磁盘路径，置灰点击零副作用），与来源行同键同图标；classic 页暂不铺开（props 已就绪，反馈后小批紧随）。
+
+### 7. 调优流程图全链路修复与结构重写能力（2026-10-20，已交付）
+- [x] **调优过程流程图两代修复**：5 个生成提示词模板（prd_parse/draft_from_prd/mock_generate/draft_from_materials/draft_from_route）统一加固定结构约束（总起＋其一/其二/其三枚举＋「复测显示」量化收口），杜绝无标记散文；解析器 splitTuningSteps 新增路径 D 识别阿拉伯数字编号列表（带版本号/标点防误伤）。
+- [x] **无 PRD 一键结构重写**：环境详情底部新增「重写调优结构」按钮（POST /api/project-envs/{id}/regenerate-tuning），轻量模型仅重组结构、事实与数字逐字沿用原文（prompts/project_env/tuning_regenerate.jinja），随后走完整校验管线；mock 环境重写进 draft、收敛时 promote_draft 回写。迁移 43 之前创建（无 PRD 原稿、PRD 重新生成按钮置灰）的存量环境由此获得产品内自愈路径。14 语言 4 新键。
+- [x] **新建环境向导滚动修复**：wizard-container 滚动链从 h-full 百分比改为整链 flex + min-h-0（flex 推导高度下百分比解析不可靠），添加来源弹窗同容器一并受益。
+- [x] **输入文本来源保存格式选择**：添加来源→输入文本新增 txt/md 内联切换；文本来源无实体文件，格式落为 asset 合成文件名（标题清洗+扩展名），下载端点据此用正文合成下载（.md → text/markdown + Content-Disposition）；旧文本来源行为不变。
+
+### 8. 调优叙事弧完整化：内容空洞修复（2026-10-20，已交付）
+- [x] **五模板调优契约从"形式约束"升级为"叙事弧+分层数字口径"**（prd_parse/draft_from_prd/mock_generate/draft_from_route/tuning_regenerate）：总起必须含压测工具+场景+瓶颈基线数字；每项措施必须带具体参数（索引类型/超时值/QPS 阈值/批大小/缓存容量）；复测收口起点必须呼应总起基线。此前 PRD 只有设计指标时，提取被"不得推算"铁律压成空壳（总起无数字、"降至20ms以内"无起点循环论证）。
+- [x] **唯一获批的推导例外**：压测基线/对比起点缺失时允许按 PRD 设计指标 3-10 倍整数值推导（「约」「一度达」措辞），压测工具可补与技术栈匹配的业界常规（Java 系配 JMeter）；其余事实仍然严格提取。与论文生成端"缺失数字变约X"红线同口径，性能基线属验证通道私有指标免外部核验。
+- [x] **真机验证**：GIS 环境经「根据PRD重新生成」产出完整弧——JMeter 压测两大核心接口 → P99 一度达约 120ms（目标 20ms 的 6 倍）→ 索引重构/调用链治理/内存缓存治理三项带参数措施 → 复测 P99 由约 120ms 降至 20ms 以内；措施参数（3000ms 超时、2dsphere、1000 条上限、前缀匹配）逐条核对回 PRD 原文。
+
+
+### 9. 项目环境创造模式（2026-10-20，已交付，coding-full 流水线）
+- [x] **入口重构**：模拟/真实/PRD 三通道平级（PRD 卡去掉硬编码"推荐"角标）；三处确认点（真实表单/mock 第二步/PRD 预览）统一双按钮——【创建并验证】保持原全自动管线，新增【生成素材】进入逐框把关流；mock 原 18 条素材/路线候选挑选步退位（存量 materials_selection 数据与后端链路保留，MaterialSelectionStep 仍服务存量重开）。
+- [x] **创造模式五框流**：新状态 creation_pending + 新字段 creation_draft（迁移 44，FLEXIBLE option<object>）；AI 按固定顺序生成项目背景→技术栈→调优过程→问题与解决方案→通用开头结尾，逐框编辑/确认即落库（断点续作、刷新/换设备可回），调优框复用六模板叙事弧契约，背景框附 AI 生成的本人角色；五框齐出最终确认页（摘要+my_role 可改）→【创建并验证】收口进既有验证管线（mock 写 draft_content、real 写主字段）。
+- [x] **技术栈结构化卡片**（tech_cards 顶层字段，卡片为权威数据源）：6-8 张带版本/类型/说明卡默认全选可去勾；【重新生成】保留已选增量出新卡（去重、≤4 张/轮、轮次上限 5 先落库防刷新绕过）；【美化】偏主流前沿补卡+段落同步重写；卡片名服务端硬化拒收垃圾词（Web API/Key/数据格式/几何类型），带版本卡 GA 晚于项目起始自动降级去版本；详情页优先直渲 tech_cards（存量环境回退 extractTechs 解析）——"Dubbo RPC/Web API/Key"垃圾 chip 从根上绝迹。
+- [x] **守卫与导出导入**：creation_pending 下 reverify/regenerate/PUT 触发字段全 409；重新生成/根据PRD重新生成/改写技术背景三条路径同步清 tech_cards 防脏卡；导出白名单补 tech_cards/creation_draft/prd_content/prd_filename（迁移 43 缺口顺手补），creation_pending 导入保持可续作；列表响应剥离 prd_content 全文（详情仍返回）。
+- [x] **真机实测**：mock 通道全流程走通——关键词→生成素材→五框逐个生成/编辑/确认（医院 HIS 医保结算方向，8 卡去勾 1 张存 7 张、调优框完整叙事弧 JMeter 500 并发/约6秒→800ms）→最终确认页→收口→验证管线两轮（均收敛至 needs_review，原因均为[语境]车道模型调用偶发失败非内容问题，产品内可重试）。14 语言 53 新键+删 skipMaterials。
+
+### 10. PRD 识别模型选择 + 创造模式素材框提示词（2026-10-21，已交付，coding-full 流水线）
+- [x] **PRD 识别模型按次选择**：PRD 导入面板解析按钮旁新增「识别模型」下拉（哨兵"系统默认"=不传，走既有 PROJECT_ENV_LIGHT_MODEL/系统默认链路；可选任意已配置语言模型仅影响本次识别，FormData 只在非哨兵时带 model_id）；`parse_prd_draft` 优先级 显式 model_id > get_light_model；模型不存在/未配置 → 422 reason=model_not_configured 前端分流文案；超长文档 >105k token 时 provision 既有强制切大上下文模型行为保留（helper 文案告知）。
+- [x] **素材框提示词（三通道统一）**：五素材框（含技术栈框）各带提示词输入（maxLength 2000 + 从属固定结构说明），generate / 技术栈重新生成(more)/美化(polish)/同步段落 四类 LLM 动作全部携带；服务端 strip、空白等价不传、超限 422 prompt_too_long（fail-fast 先于 409 状态守卫，四端点口径一致）；注入模板受控段落——声明"用户补充指令仅作方向参考，从属于本模板全部结构契约，冲突时以模板为准"（六个 creation 模板 + generic_paragraph）；下游硬化（卡片硬化/调优结构校验）不因提示词放宽。
+- [x] **随框持久化与回填**：保存框时提示词落 creation_draft.boxes[stage].prompt（不传/空白=清除，输入即真相）；刷新/续作重开向导返回修改时预填回输入框（本框重新生成自动带上）；finalize 收口后 creation_draft 重建、提示词天然消失，不进验证管线与主字段。跨框注入明确不做（用户拍板：仅本框生效）。
+- [x] **附带修复真实通道 PRD 创造模式死路（上批遗留）**：POST /project-envs defer_verification（导入为=真实项目+生成素材）此前只落 kind:"prd" 不落 prd_seed，五框生成第一步即被 no_prd_seed 挡死（mock 通道不受影响，故上批 E2E 未暴露）；现与 mock 入口同法将五叙述字段硬化为 input_source.prd_seed，seed 硬化为空时 kind 回退 real_text。
+- [x] **真机实测**：PRD 粘贴→选 glm-5.3-flash→解析（70s/125s 两次）→预览→生成素材→背景框带"双碳政策/绿色园区考核/8000 点位"提示词生成（开头即体现提示词方向）→确认本框（服务端 boxes.background.prompt 回读一致）→刷新页面→点「生成素材中」徽标续作→返回修改背景框提示词预填完整。环境 project_env:3s17n93nuop2kpf49up0 留在 creation_pending 供继续体验。14 语言 8 新键；后端 2824 passed / 前端 2997 passed / mypy 零新增。
+
+
+### 11. 创造模式流程顺序修正：素材先行、收口才落完整信息（2026-10-22，已交付）
+- [x] **用户痛点**：PRD/真实通道点【生成素材】后，解析/手填的五段完整信息被直接写进环境主字段——素材还没把关，完整信息已落库并在详情展示（配 extractTechs 兜底 chip 吐出 Key/Web API/Dubbo RPC），素材框形同复读；用户原话"流程反了，应该是先生成素材，然后根据素材+人工提示词，再去生成完整信息"。
+- [x] **defer 建行留空 + 素材种子化**：POST /project-envs defer_verification 分支不再写五个叙述字段与 my_role（角色存 creation_draft.my_role，收口写回）；填写页内容直接种子化为四个文本框初稿（background/tuning_process/problems_solutions/generic_paragraph，{"text":…} 未确认态，进框即显示可编辑可确认，无需再跑 LLM）；tech_stack 框不种子化（素材形态=卡片+段落，解析技术叙述经 prd_seed 喂给卡片生成）。mock 通道本来就是建行留空，不动；finalize 收口仍是从素材落定完整信息的唯一写入口。
+- [x] **兜底 chip 胶水词两级过滤**：extractTechs 的 DISALLOWED_TECH_NAMES（全名级）与 DISALLOWED_DATA_OR_GEOMETRY_WORDS（词级）补 key/value/id/token/url/uri/web api/api/rpc/web/sdk；整词匹配不误杀 gRPC/Keycloak/OAuth2/WebSocket；存量环境（如 GIS中台 详情里的 Dubbo RPC/Web API/Key chip）下次渲染即自愈，无需改库。
+- [x] **详情空态引导**：creation_pending 建行留空后详情弹窗不再显示破碎空段落，改为素材流引导文案（14 语言新键 detailCreationEmpty，指向列表「生成素材中」徽标续作）；空态判定对 creation_pending 只看四个叙述字段（存量行主字段残留 my_role 不影响）。
+- [x] **真机实测**：GIS中台（存量）详情 chip 自愈——正文含 "Dubbo RPC框架/Web API/Key轮询" 字样但 chip 仅剩 Java/MongoDB/MySQL/Micrometer/Sentinel；PRD 全新流程——粘贴→解析→生成素材→框1 预填 222 字解析背景（保存按钮即刻可用）→框2 生成 8 张带版本卡片、手动去勾 Vue 3 存 7 张→框3/4 预填直接确认→框5 由确认素材织出 465 字通用段落→收口→详情 7 张结构化卡片（Vue 3 按选择缺席）+验证管线正常启动。后端 2879 / 前端 3081 全绿；reviewer 回炉修复 my_role 击穿空态判定一处的 Critical。
+
+
+### 12. LLM 调用实时进度通用层（2026-10-22，已交付，coding-full 流水线）
+- [x] **用户痛点**：PRD 解析与素材流全部 AI 生成（五框生成、技术栈卡片/补卡/美化/同步段落）只有转圈 spinner，实测 glm-5.3-flash 单次 70-130s 且思考期可达 121s 无 token，无法区分排队/思考/生成/停滞。用户拍板四项：通用段落也做全进度、mock 草稿+背景润色纳入、regen_rounds 成功才计数、素材生成中断后台继续；并强要求"这套进度获取必须通用，后续很多地方都要用"。
+- [x] **通用层（服务端）**：api/llm_progress.py——LlmTaskRegistry（同 key 同 action 复用在途/异 action 409、环形缓冲 4096、订阅队列 1024 满丢旧、终态 60s 可回放、惰性淘汰）+ SSE 组帧（begin{started_at_ms,replayed,tokens_so_far}→stage{waiting/thinking/generating}→delta→complete{result=同步端点同形}/error{reason}+15s ping）；管线层 _invoke_json 既有 on_delta/on_stage 钩子透传至 parse_prd_draft 与五个 render_creation_*，新增 _invoke_text（astream 骨架）供 render_polish/render_generic_paragraph。
+- [x] **五个流端点**（同步端点全保留）：prd-parse/stream 与 polish-background/stream 无状态断连取消；creation generate/regenerate/paragraph 三端点注册表持有——**断连不取消（后台继续）**，成功落 creation_draft.boxes[stage] 为"已生成未确认"（与种子化结构同构），对已确认框重跑去 confirmed_at；attach_only 重挂（409 not_running）；同步三端点+save（同框）+finalize（任一框）409 generation_in_progress；GET creation 加 running_stages（前端 3s 轮询，框行转圈 creation-box-running-*）；regen_rounds 成功才计数（ADR-023 作废前置落库防绕过）。
+- [x] **回炉三处 Important**：满订阅队列 finish() 哨兵 QueueFull（丢旧腾位）；后台任务落库与跨框 save 整对象丢更新（每 env asyncio.Lock 串行化任务 persist/save/finalize 三段读改写，锁内重取 env，守卫先于锁）；同步 regenerate 计数与 ADR 矛盾（改成功后锁内落，上限检查仍前置）。
+- [x] **通用层（前端）**：lib/api/sse.ts postSseStream（直连 API base 绕 Next 代理、FormData 不手写 Content-Type、LlmStreamHttpError/EventError）；useLlmProgressStream hook（秒表=服务器 started_at_ms 基线、3s 滑窗 tok/s、tokens 基线+连接增量、最新事件获胜容忍双调用阶段回退、detachOnAbort）；LlmProgressPanel 自题库搬移为共享组件（i18n 8 键迁 common.llmStream.* + detach 新键，14 语言）；ruankao-questions.ts 两流迁移复用 postSseStream。
+- [x] **真机实测**：PRD 解析全程——排队等待中(节流提示)→模型思考中 58s+（0 tok/s 但秒表走，不再误判卡死）→生成中 82.3 tok/s/374 tokens→完成；框1 生成中途切框→服务端续跑→完成落 391 字已生成未确认→回框回填；tech_stack 双串行调用——生成中(524 tok)→模型思考中→生成中→8 卡+396 字段落，中途 Provider 停滞 4 分钟面板如实显示（生成中 0 tok/s + 已用时走表）后自愈。后端 2918 / 前端 3104 全绿。
+
+
+### 13. PRD 导入辅助提示词（2026-10-22，已交付，coding-fast 流水线）
+- [x] **用户需求**：新建项目、选择 PRD、识别模型下面，给一个【辅助提示词】输入框——额外给这次项目生成的单独提示。
+- [x] **实现**：PRD 导入面板识别模型下拉下方新增辅助提示词 textarea（data-testid prd-aux-prompt，maxLength 2000，trim 后非空才随解析 FormData 携带，仅影响本次 PRD 识别）；后端 prd-parse 与 prd-parse/stream 双端点新增 aux_prompt Form 参数，`_clean_aux_prompt` strip→空白等价不传→超 2000 字符 422 prompt_too_long（流端点在 SSE 开始前以普通 JSON 报错，双端点口径一致）；`parse_prd_draft` 新 user_prompt 形参注入模板受控 USER SUPPLEMENT 块——声明"仅作内容方向参考，从属于本模板全部结构契约与输出格式；冲突时一律以模板为准"，不放松下游硬化。14 语言 4 新键（标签/占位/说明/超限文案）。
+- [x] **真机实测**：辅助提示词"项目背景请侧重物业降本增效与运维人力节省的业务价值叙事"（PRD 原文为纯双碳/能耗叙事）+ glm-5.3-flash 解析（进度面板排队→思考→生成正常流转）→背景字段产出"……难以借助统一账单与异常能耗发现来管控运维支出，抄表、对账环节耗费大量人力，降本增效诉求迫切"——方向词全部来自辅助提示词且 PRD 原有低碳背景保留、其余字段未被带偏，"方向性参考"契约生效；对照组（无辅助提示词）在 Google 默认通道同样失败，确认失败与辅助提示词无关。后端 2931 / 前端 3134 全绿。
+- [x] **顺带排查并修复本机 provider 故障（google base_url 不生效，另一并行会话起步、本会话落实收口）**：默认 chat 模型 gemini-3.8-flash-high 解析转半天失败的根因——esperanto google provider（LLM/embedding/STT/TTS 四模态同源）只读环境变量 GEMINI_API_BASE_URL，UI 里 credential.base_url 被忽略（照旧直连 generativelanguage.googleapis.com，无代理直连不通）。修复：provider_registry google spec 补声明 GEMINI_API_BASE_URL（base_url_env property 激活 ADR-012 机制，dashscope/minimax/siliconflow/zai/zhipu 同机制本就声明），ModelManager.get_model credential 分支把 credential.base_url 镜像进对应环境变量（key_provider env 回退分支既有同款机制随之激活）；补 3 项注入单测；DB credential 值确认为裸 host http://127.0.0.1:8045（须裸 host，esperanto 自动拼 /v1beta）。端到端：不靠任何 .env 配置、仅凭 UI credential 配置裸跑 3.3s 出活——"UI 给改就要生效"闭环。
+
+
+### 14. 技术栈框空态自动生成（2026-10-22，已交付）
+- [x] **用户痛点**：进技术栈框看到的是空态提示 +「AI 生成」按钮 + 提示词输入框，用户原话"你不给我选择吗，啥也不给我看，你要我改什么"——期望进框即见候选卡片可勾选（与"我说的让我选择的技术栈卡片呢"一脉相承）。
+- [x] **实现**：TechCardsSelector 挂载 effect 扩展——在途则 attach_only 续看（原行为），否则若框完全为空（无卡片、无段落）自动 startGenerate，进框即出进度面板、完成后卡片直接呈现；失败后按钮保留供手动重试；服务端注册表同 key 同 action 复用在途任务，重复挂载安全。
+- [x] **真机实测**：重载页面→列表「生成素材中」徽标续作→技术栈框自动开始生成（进度面板 生成中）→18s 完成，7 张带版本卡片呈现且默认全选（Spring Cloud Alibaba 2022.0.0.0/TDengine 3.2.0.0/MySQL 8.0/Redis 7.2/Kafka 3.7.0/EMQX 5.5.0/JMeter 5.6.3）。测试适配：TechCardsSelector 首生成用例改造成自动触发用例、CreationModeStep 失败用例等挂载流收尾；前端全量 3134 passed。
+
+
+### 15. 详情弹窗续作引导：素材流进行中不再显示"废数据"（2026-10-22，已交付）
+- [x] **用户痛点**：生成素材过程中返回列表、点项目卡片，详情弹窗显示的是过时旧稿（存量 creation_pending 行主字段残留批 11 之前的初稿，且续作入口只有列表小徽标一处）——用户确认过的素材框内容在详情里完全不可见，误以为"数据废了"。
+- [x] **实现**：EnvDetailDialog 对 creation_pending 无条件置顶续作引导区块（teal banner：素材生成进行中 · 已确认 {confirmed}/{total} 个素材框 + 「继续生成素材」按钮，点击关详情、以续作身份重开向导——与列表徽标同路径）；旧主字段内容降级展示在 banner 之下（文案明确"收口前参考"）；原空态引导 detailCreationEmpty 键退役（14 语言删 1 键加 3 新键 creationResumeTitle/Desc/Button，插值 i18next 双花括号）。后端：ProjectEnvResponse 补 creation_draft 字段，_env_response 统一在 creation_pending 行携带（列表/详情共用构造器，其余状态恒空）。
+- [x] **真机实测**：点「智慧园区能源管理平台」卡片→banner"已确认 1/5 个素材框"+旧科技园区初稿降级展示→点「继续生成素材」→向导续作直接打开（物流园区版背景+7 卡状态完好）。后端 2935 / 前端 3161 全绿。
+
+
+### 16. PRD 提取与生成链路的架构师质量重构：质量属性分拣+MECE 强化+SLA 闭环+排重注入（2026-10-22，已交付，coding-fast 流水线）
+- [x] **用户四病灶诊断**：①调优过程因果穿帮（3000ms 超时/Sentinel 限流/Micrometer 监控被当成降耗时手段，真正降耗时的复合二级索引裁剪与本地缓存压降 RPC 反被丢弃）；②技术点四模块跨框复读（MECE 失守）；③背景立的 SLA 指标（平均响应 10ms）调优不复测回应；④纵向分层与横向拆分混淆、"落后/先进"主观词、顿号分号报菜名、代码流水账残留。
+- [x] **Workflow 落实**：主流程经核对本就是单次全局推理+结构化 JSON 提取（无需结构改造）；单模块重写的排重注入落地——`_creation_existing_context(draft, stage)` 取素材框中其余框已有文本（tech_stack 取段落），经 `_creation_render_ctx(stage)` 统一注入 generate/regenerate/paragraph 全部六条路径（同步+流式），模板渲染"凡其余模块已详细展开的技术点本模块严禁重复展开"（此改动按用户 10-22 最新指令推翻 10-21"不跨框注入"旧拍板）。
+- [x] **提示词体系**（prd_parse + creation 五模板 + draft_from_prd + mock_generate + tuning_regenerate 九处）：新增 QUALITY-ATTRIBUTE TRIAGE 分拣令（降延迟/吞吐手段只进调优；超时熔断/限流/监控/降级兜底/对账/容灾只进问题方案，附因果机理铁律"超时拦截不了几十毫秒慢请求、限流监控不降低单次计算耗时"）；MECE 强化（背景禁框架库名与主观词、技术背景纵横正交+禁压测数值、调优复测逐一回应背景 SLA 指标名首尾闭环、问题方案优先三难题方向：最终一致性/算力隔离/熔断降级兜底，素材不足不硬凑）；NARRATIVE NEGATIVE LIST（禁顿号分号报菜名，转因果叙事）；creation/background 补 SLA 立标义务（闭环第一环）；tech_paragraph 改 2+1 选型权衡口径。
+- [x] **质量关**：coder 交付后 reviewer 无 Critical + 2 Important（tuning_regenerate 残留"限流降级"归调优口径、background 缺 SLA 立标义务）+1 Minor 全部回炉修复；tester 补 9 用例（含 stream/regenerate 路径注入、脏框边界），全量后端 2962 passed 全绿。
+- [x] **E2E（GIS 原案例等价 PRD + glm-5.3-flash）**：调优过程三项措施=复合二级索引裁剪+本地缓存压降 RPC+非法参数前置拦截，限流/熔断/监控零泄漏，复测"平均耗时 60ms→8ms、P95 95→12ms、P99 210→18ms，平均响应达成 10ms 以内目标，首尾闭环"；问题方案三难题全命中（事件驱动+定时对账+多级柔性降级取代硬编码、算力物理隔离、3000ms 超时+熔断+三家容灾池）；技术背景开篇即"纵向分层与横向拆分相互正交"；背景无框架库名、技术背景无压测数值、无 matchSite/@Timed/999/主观词。
+
+
+### 18. 题库「生成整篇练习文」直通整篇生成与环境状态徽标（2026-10-23，已交付）
+- [x] **用户痛点**：论文题库点「生成整篇练习文」（已选项目环境）却弹出【新建项目环境】向导。根因：详情弹窗 footer 按钮走的是旧 D② 引导路径（无条件写向导种子+跳环境页+开新建向导），而弹窗内明明已有真正的整篇生成器（环境/模型/模板选择+流式面板），两套入口并存导致交互断裂。
+- [x] **修复（QuestionBankPanel）**：按钮改为有环境时直通整篇生成——复用已选环境或默认取第一个「已验证」环境（全库无已验证才退回第一个，配合精准错误文案引导验证）；仅当没有任何环境时保留一次性种子引导建环境；runEssayGeneration 增加显式 envId 参数避免 setState 异步读旧值。
+- [x] **环境状态徽标**：整篇生成环境下拉每项标注「已验证/未验证」（复用 projectEnvs.statusVerified + 新键 envNotVerified，14 语言），生成门禁（仅 verified 可注入）选前可见；no_env 错误文案从含糊的"环境不可用"改为明确说明验证门禁与去处。
+- [x] **真机实测**：题库深链（tab=questionBank）→ 题目详情 → 点「生成整篇练习文」→ 不弹向导、直接进入流式生成，默认环境自动选中「内部应用助手 · 已验证」，下拉徽标五环境全部正确显示。测试：8 个既有用例适配徽标后缀（选项匹配改前缀正则）+1 新用例（直通+优先已验证）；前端全量 3199 passed 全绿。

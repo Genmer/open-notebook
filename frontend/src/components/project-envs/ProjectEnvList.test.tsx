@@ -91,6 +91,15 @@ describe('ProjectEnvList StatusBadge material states', () => {
     expect(onOpenVerification).toHaveBeenCalledWith('project_env:e1')
   })
 
+  it('renders the creation_pending badge and reopens the wizard creation step on click', () => {
+    const { onOpenVerification } = setup({ status: 'creation_pending' })
+
+    const badge = screen.getByTestId('env-creation-pending-project_env:e1')
+    expect(badge.textContent).toContain('projectEnvs.statusCreationPending')
+    fireEvent.click(badge)
+    expect(onOpenVerification).toHaveBeenCalledWith('project_env:e1')
+  })
+
   it('renders the material_ready badge and reopens the wizard on click', () => {
     const { onOpenVerification } = setup({ status: 'material_ready' })
 

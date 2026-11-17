@@ -151,6 +151,65 @@ async def _db_generic_paragraph(env_id: str) -> str:
     return str((rows[0] or {}).get("generic_paragraph") or "") if rows else ""
 
 
+async def _db_generic_parts(env_id: str) -> Dict[str, str]:
+    rows = await repo_query(
+        "SELECT generic_paragraph, generic_background, generic_closing FROM project_env WHERE id = $id",
+        {"id": ensure_record_id(env_id)},
+    )
+    if not rows:
+        return {}
+    r = rows[0] or {}
+    return {
+        "generic_paragraph": str(r.get("generic_paragraph") or ""),
+        "generic_background": str(r.get("generic_background") or ""),
+        "generic_closing": str(r.get("generic_closing") or ""),
+    }
+
+
+async def _save_generic_dual_fenced(
+    env_id: str,
+    token: str,
+    background: Optional[str] = None,
+    closing: Optional[str] = None,
+) -> None:
+    """Fenced UPDATE for generic dual parts, never env.save(): lands only while this run
+    still owns the env."""
+    try:
+        set_clauses: List[str] = []
+        where_conditions: List[str] = ["verification_token = $fence"]
+        params: Dict[str, Any] = {
+            "env_id": ensure_record_id(env_id),
+            "fence": token,
+        }
+        if background is not None:
+            set_clauses.append("generic_background = $bg")
+            where_conditions.append(
+                "(generic_background = NONE OR string::trim(generic_background) = '')"
+            )
+            params["bg"] = background
+        if closing is not None:
+            set_clauses.append("generic_closing = $cl")
+            where_conditions.append(
+                "(generic_closing = NONE OR string::trim(generic_closing) = '')"
+            )
+            params["cl"] = closing
+        if not set_clauses:
+            return
+
+        db_parts = await _db_generic_parts(env_id)
+        final_bg = background or db_parts.get("generic_background") or ""
+        final_cl = closing or db_parts.get("generic_closing") or ""
+        combined = f"{final_bg}\n\n{final_cl}".strip()
+        if combined:
+            set_clauses.append("generic_paragraph = $paragraph")
+            params["paragraph"] = combined
+
+        sql = f"UPDATE $env_id SET {', '.join(set_clauses)} WHERE {' AND '.join(where_conditions)}"
+        await repo_query(sql, params)
+    except Exception as e:
+        logger.warning(f"auto generic dual write did not land for {env_id}: {e}")
+
+
 async def _save_generic_paragraph_fenced(
     env_id: str, token: str, paragraph: str
 ) -> None:
@@ -710,38 +769,58 @@ async def _converge(
         "error": None,
         "updated": datetime.now().isoformat(),
     }
-    # The run started before this paragraph could exist: a user write that
+    # The run started before generic fields could exist: user writes that
     # landed mid-run must survive the full-field env.save() below.
-    if not str(env.generic_paragraph or "").strip():
-        db_paragraph = await _db_generic_paragraph(str(env.id))
-        if db_paragraph.strip():
-            env.generic_paragraph = db_paragraph
+    db_parts = await _db_generic_parts(str(env.id))
+    if db_parts.get("generic_paragraph"):
+        env.generic_paragraph = db_parts["generic_paragraph"]
+    if db_parts.get("generic_background"):
+        env.generic_background = db_parts["generic_background"]
+    if db_parts.get("generic_closing"):
+        env.generic_closing = db_parts["generic_closing"]
     await env.save()
 
-    # Default paragraph generation runs only after the verification result is
-    # durable: it never touches the in-memory env or env.save(), and lands via
-    # a fenced one-field UPDATE. Failure degrades to a warning.
-    if not str(env.generic_paragraph or "").strip():
-        token = str(run.get("token") or "")
+    token = str(run.get("token") or "")
+    bg_empty = not str(env.generic_background or "").strip()
+    cl_empty = not str(env.generic_closing or "").strip()
+    if bg_empty or cl_empty:
         try:
-            paragraph = await asyncio.wait_for(
-                pipeline.render_generic_paragraph(
-                    name=env.name,
-                    period_start=env.period_start,
-                    period_end=env.period_end,
-                    source_type=env.source_type,
-                    industry=env.industry,
-                    candidate=env.candidate_fields(),
-                ),
-                timeout=300,
-            )
-            # give up silently on a rotated token: a newer run owns the env.
-            # Inside the try: a transient DB hiccup must cost at most the
-            # paragraph, never a full command retry (the run is already done).
+            cand = env.candidate_fields()
+            new_bg = None
+            new_cl = None
+            if bg_empty:
+                new_bg = await asyncio.wait_for(
+                    pipeline.render_generic_background(
+                        name=env.name,
+                        period_start=env.period_start,
+                        period_end=env.period_end,
+                        source_type=env.source_type,
+                        industry=env.industry,
+                        candidate=cand,
+                    ),
+                    timeout=300,
+                )
+            if cl_empty:
+                new_cl = await asyncio.wait_for(
+                    pipeline.render_generic_closing(
+                        name=env.name,
+                        period_start=env.period_start,
+                        period_end=env.period_end,
+                        source_type=env.source_type,
+                        industry=env.industry,
+                        candidate=cand,
+                    ),
+                    timeout=300,
+                )
             if await _token_current(str(env.id), token):
-                await _save_generic_paragraph_fenced(str(env.id), token, paragraph)
+                await _save_generic_dual_fenced(
+                    str(env.id),
+                    token,
+                    background=new_bg,
+                    closing=new_cl,
+                )
         except Exception as e:
-            logger.warning(f"auto generic paragraph failed for {env.id}: {e}")
+            logger.warning(f"auto generic dual fill failed for {env.id}: {e}")
     return final_status
 
 

@@ -189,6 +189,7 @@ class TestT2FactChannelNoUnreasonableInterrogation:
         assert verdict["verdict"] == "pass"
         assert verdict["issues"] == []
         mock_invoke.assert_awaited_once()
+        assert mock_invoke.await_args is not None
         invoked_template, invoked_data, *_ = mock_invoke.await_args.args
         assert invoked_template == "project_env/verify_a"
         assert invoked_data["quote"] == quote
@@ -219,6 +220,7 @@ class TestT2FactChannelNoUnreasonableInterrogation:
         assert verdict["verdict"] == "pass"
         assert verdict["issues"] == []
         mock_invoke.assert_awaited_once()
+        assert mock_invoke.await_args is not None
         assert (
             mock_invoke.await_args.args[1]["evidence"]
             == "(本地知识库中未检索到相关材料)"
@@ -675,6 +677,7 @@ class TestT5LlmGaSemanticDerivation:
         assert result is not None
         assert result.ga == "2023.11"
         mock_invoke.assert_awaited_once()
+        assert mock_invoke.await_args is not None
         invoked_template, invoked_data, *_ = mock_invoke.await_args.args
         assert invoked_template == "project_env/ga_resolver"
         assert invoked_data["tech"] == "flink"

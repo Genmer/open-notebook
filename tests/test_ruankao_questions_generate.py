@@ -371,6 +371,35 @@ def test_stream_success_emits_deltas_then_complete():
     mock_repo_query.assert_not_called()
 
 
+def test_stream_q2_points_complete_carries_concept_verification():
+    """流式 complete 载荷必须携带核验状态（UI 徽章的唯一数据源）：漏传会被
+    Pydantic 序列化成 null，前端把 cache/web 成功误报成「未联网核验」。"""
+    client = _client()
+
+    async def fake_render(
+        title, year, domain, q1, q2, q3, note, on_delta=None, on_stage=None
+    ):
+        return {**Q2_POINTS_PAYLOAD, "concept_verification": "web"}
+
+    with patch(
+        "api.routers.ruankao_questions.render_question_q2_points",
+        new_callable=AsyncMock,
+        side_effect=fake_render,
+    ):
+        with client.stream(
+            "POST",
+            "/api/ruankao/questions/generate/stream",
+            json=_request(kind="q2_points"),
+        ) as response:
+            body = "".join(chunk for chunk in response.iter_text())
+
+    completes = [e for e in _parse_sse(body) if e["type"] == "complete"]
+    assert len(completes) == 1
+    result = completes[0]["result"]
+    assert result["kind"] == "q2_points"
+    assert result["concept_verification"] == "web"
+
+
 def test_stream_model_failure_emits_single_error_event():
     client = _client()
     with patch(
@@ -842,3 +871,9 @@ def test_question_essay_template_carries_red_line_and_content_requirements():
     assert "PROMPT TEMPLATE" in content
     assert "STYLE and EMPHASIS only" in content
     assert "latter always win" in content
+
+    # 反报菜名、去码农化与架构师叙事契约（防删守护）
+    assert "反报菜名与架构师叙事" in content
+    assert "代码细节升维（去码农化）" in content
+    assert "选型权衡" in content
+    assert "严禁出现任何团队人数" in content

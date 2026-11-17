@@ -37,6 +37,7 @@ const createSourceSchema = z.object({
   title: z.string().optional(),
   url: z.string().optional(),
   content: z.string().optional(),
+  text_format: z.enum(['txt', 'md']),
   file: z.any().optional(),
   notebooks: z.array(z.string()).optional(),
   transformations: z.array(z.string()).optional(),
@@ -147,6 +148,7 @@ export function AddSourceDialog({
     resolver: zodResolver(createSourceSchema),
     defaultValues: {
       notebooks: defaultNotebookId ? [defaultNotebookId] : [],
+      text_format: 'txt',
       embed: settings?.default_embedding_option === 'always' || settings?.default_embedding_option === 'ask',
       async_processing: true,
       transformations: [],
@@ -343,6 +345,7 @@ export function AddSourceDialog({
       notebooks: selectedNotebooks,
       url: data.type === 'link' ? data.url : undefined,
       content: data.type === 'text' ? data.content : undefined,
+      text_format: data.type === 'text' ? data.text_format : undefined,
       title: data.title,
       transformations: selectedTransformations,
       embed: data.embed,
@@ -604,20 +607,20 @@ export function AddSourceDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-[700px] p-0">
-        <DialogHeader className="px-6 pt-6 pb-0">
+      <DialogContent className="sm:max-w-[700px] p-0 flex flex-col max-h-[85vh] overflow-hidden">
+        <DialogHeader className="px-6 pt-6 pb-2 shrink-0">
           <DialogTitle>{t('sources.addNew')}</DialogTitle>
           <DialogDescription>
             {t('sources.processDescription')}
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit(onSubmit)} className="min-w-0">
+        <form onSubmit={handleSubmit(onSubmit)} className="flex flex-1 flex-col min-h-0 overflow-hidden">
           <WizardContainer
             currentStep={currentStep}
             steps={WIZARD_STEPS}
             onStepClick={handleStepClick}
-            className="border-0"
+            className="border-0 flex-1 min-h-0 flex flex-col overflow-hidden"
           >
             {currentStep === 1 && (
               <div className="space-y-4">
@@ -675,7 +678,7 @@ export function AddSourceDialog({
           </WizardContainer>
 
           {/* Navigation */}
-          <div className="flex justify-between items-center px-6 py-4 border-t border-border">
+          <div className="flex justify-between items-center px-6 py-4 border-t border-border bg-card shrink-0">
             <Button 
               type="button" 
               variant="outline" 

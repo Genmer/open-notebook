@@ -52,6 +52,11 @@ class TestCleanText:
     def test_team_scale_variant(self):
         assert clean_text("团队规模18人。日均订单2.8万条。") == "日均订单2.8万条。"
 
+    def test_blank_placeholder_funds_and_personnel_removed(self):
+        # 即使无具体阿拉伯数字，带有下划线占位的经费和人员留空句必须被彻底剥除
+        text = "投入研发经费____万元、研发人员____人。我作为该项目的系统架构师全面负责总体架构设计。"
+        assert clean_text(text) == "我作为该项目的系统架构师全面负责总体架构设计。"
+
     def test_team_count_variant(self):
         assert clean_text("日均订单2.8万条。团队人数17人。") == "日均订单2.8万条。"
 

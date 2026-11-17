@@ -152,7 +152,7 @@ export function MaterialSelectionStep({
         return {
           title: t('projectEnvs.skipReadyTitle'),
           description: t('projectEnvs.skipReadyDesc'),
-          confirmText: t('projectEnvs.skipMaterials'),
+          confirmText: t('projectEnvs.createAndVerify'),
           onConfirm: doSkip,
         }
       case 'submitRoutes':
@@ -272,7 +272,7 @@ export function MaterialSelectionStep({
               onClick={doSkip}
               data-testid="candidates-skip"
             >
-              {t('projectEnvs.skipMaterials')}
+              {t('projectEnvs.createAndVerify')}
             </Button>
             <Button size="sm" variant="ghost" onClick={onBack}>
               {t('common.back')}
@@ -347,7 +347,7 @@ export function MaterialSelectionStep({
                 onClick={() => setConfirmAction('skip')}
                 data-testid="candidates-skip-ready"
               >
-                {t('projectEnvs.skipMaterials')}
+                {t('projectEnvs.createAndVerify')}
               </Button>
             </div>
             <Button variant="outline" onClick={onBack}>

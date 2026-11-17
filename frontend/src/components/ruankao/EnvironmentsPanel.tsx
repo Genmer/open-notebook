@@ -122,6 +122,12 @@ export function EnvironmentsPanel() {
         onOpenChange={(next) => {
           if (!next) setDetailEnvId(null)
         }}
+        onResumeCreation={(envId) => {
+          // 详情内一键续作：关详情、以续作身份重开向导（与列表徽标同路径）
+          setDetailEnvId(null)
+          setWizardEnvId(envId)
+          setWizardOpen(true)
+        }}
       />
     </div>
   )

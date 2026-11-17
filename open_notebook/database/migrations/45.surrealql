@@ -1,0 +1,12 @@
+-- Migration 45: ruankao essay structure results (软考论文分段识别结果).
+-- One row per source (UNIQUE on source); sections is a FLEXIBLE array<object>
+-- because strict object/array columns silently drop free dicts (SurrealDB
+-- v2.6.5, same posture as 33/37/38/44). The EVENT mirrors the 41 cascade.
+DEFINE TABLE IF NOT EXISTS ruankao_essay_structure SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS source ON TABLE ruankao_essay_structure TYPE record<source>;
+DEFINE FIELD IF NOT EXISTS sections ON TABLE ruankao_essay_structure FLEXIBLE TYPE option<array<object>>;
+DEFINE FIELD IF NOT EXISTS confidence ON TABLE ruankao_essay_structure TYPE option<float>;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ruankao_essay_structure DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ruankao_essay_structure DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS idx_res_source ON TABLE ruankao_essay_structure FIELDS source UNIQUE;
+DEFINE EVENT IF NOT EXISTS ruankao_essay_structure_cleanup ON TABLE source WHEN ($after == NONE) THEN { DELETE ruankao_essay_structure WHERE source == $before.id; };

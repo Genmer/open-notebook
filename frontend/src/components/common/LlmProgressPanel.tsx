@@ -9,30 +9,32 @@ import {
 // 阶段名 → i18n 键（全字面量映射，过 Unused Key Detection 门禁）；后端 stage
 // 取值固定 preparing/waiting/thinking/generating，未知值不渲染阶段行。
 const STAGE_KEY_BY_NAME: Record<string, string> = {
-  preparing: 'ruankao.questionBank.workbench.stream.stage.preparing',
-  waiting: 'ruankao.questionBank.workbench.stream.stage.waiting',
-  thinking: 'ruankao.questionBank.workbench.stream.stage.thinking',
-  generating: 'ruankao.questionBank.workbench.stream.stage.generating',
+  preparing: 'common.llmStream.stage.preparing',
+  waiting: 'common.llmStream.stage.waiting',
+  thinking: 'common.llmStream.stage.thinking',
+  generating: 'common.llmStream.stage.generating',
 }
 
-// 题库工作台生成态面板：流光条（动画心跳）+ 速度/峰值/已用时/token 数 +
-// 输出尾部滚动（数据流可见性）。数据口径见 stream-metrics.ts。
-// 用户裁决（2026-10-11）：不好展示数据流过程的大模型流程，至少展示
-// 当前 token 速度、最高速度和已生成时间。
-export function GenerationStatusPanel({
+// LLM 生成进度面板（业务无关，自题库工作台 GenerationStatusPanel 搬移为
+// 通用件）：流光条（动画心跳）+ 速度/峰值/已用时/token 数 + 输出尾部滚动。
+// 数据口径见 stream-metrics.ts；stopLabel 区分终止语义（丢弃 vs 转后台）。
+export function LlmProgressPanel({
   title,
   metrics,
   testId,
   stage,
   onStop,
+  stopLabel,
 }: {
   title: string
   metrics: StreamMetricsSample
   testId: string
   /** SSE stage 事件值；非空时在标题行下渲染一行阶段文案 */
   stage?: string
-  /** 存在时在面板右上渲染停止按钮（终止语义=丢弃，见 QuestionBankPanel） */
+  /** 存在时在面板右上渲染停止按钮 */
   onStop?: () => void
+  /** 停止按钮文案（终止=丢弃 / 转为后台继续） */
+  stopLabel?: string
 }) {
   const { t } = useTranslation()
   const stageKey = stage != null ? STAGE_KEY_BY_NAME[stage] : undefined
@@ -50,8 +52,8 @@ export function GenerationStatusPanel({
             variant="ghost"
             className="ml-auto h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground"
             data-testid={`${testId}-stop`}
-            aria-label={t('ruankao.questionBank.workbench.stopGeneration')}
-            title={t('ruankao.questionBank.workbench.stopGeneration')}
+            aria-label={stopLabel ?? t('common.llmStream.stop')}
+            title={stopLabel ?? t('common.llmStream.stop')}
             onClick={onStop}
           >
             <Square className="h-3.5 w-3.5" />
@@ -78,22 +80,22 @@ export function GenerationStatusPanel({
         data-testid={`${testId}-metrics`}
       >
         <span className="tabular-nums">
-          {t('ruankao.questionBank.workbench.stream.speed', {
+          {t('common.llmStream.speed', {
             value: metrics.speedTps.toFixed(1),
           })}
         </span>
         <span className="tabular-nums">
-          {t('ruankao.questionBank.workbench.stream.peak', {
+          {t('common.llmStream.peak', {
             value: metrics.peakTps.toFixed(1),
           })}
         </span>
         <span className="tabular-nums">
-          {t('ruankao.questionBank.workbench.stream.elapsed', {
+          {t('common.llmStream.elapsed', {
             value: formatStreamElapsed(metrics.elapsedMs),
           })}
         </span>
         <span className="tabular-nums">
-          {t('ruankao.questionBank.workbench.stream.tokens', {
+          {t('common.llmStream.tokens', {
             value: metrics.tokens.toLocaleString(),
           })}
         </span>

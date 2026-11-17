@@ -65,6 +65,8 @@ class Recorder:
         notes=2,
         token=TOKEN,
         db_generic_paragraph=None,
+        db_generic_background=None,
+        db_generic_closing=None,
         rotate_token_after=None,
     ):
         self.resume_rows = resume_rows or []
@@ -72,6 +74,8 @@ class Recorder:
         self.notes = notes
         self.token = token  # what the DB would return for verification_token
         self.db_generic_paragraph = db_generic_paragraph
+        self.db_generic_background = db_generic_background
+        self.db_generic_closing = db_generic_closing
         # models a user PUT rotating the token mid-run: after the Nth
         # verification_token read the DB starts returning a different token
         self.rotate_token_after = rotate_token_after
@@ -95,6 +99,18 @@ class Recorder:
             ):
                 current = "tok-rotated"
             return [{"verification_token": current}]
+        if (
+            "generic_background" in sql
+            and "generic_closing" in sql
+            and sql.startswith("SELECT")
+        ):
+            return [
+                {
+                    "generic_paragraph": self.db_generic_paragraph or "",
+                    "generic_background": self.db_generic_background or "",
+                    "generic_closing": self.db_generic_closing or "",
+                }
+            ]
         if "SELECT generic_paragraph FROM project_env" in sql:
             return [{"generic_paragraph": self.db_generic_paragraph}]
         if "count() AS total FROM source" in sql:
@@ -113,7 +129,11 @@ class Recorder:
         if "verification_progress = $progress" in sql:
             self.progress_updates.append(params["progress"])
             return []
-        if "SET generic_paragraph = $paragraph" in sql:
+        if (
+            "SET generic_paragraph = $paragraph" in sql
+            or "generic_background = $bg" in sql
+            or "generic_closing = $cl" in sql
+        ):
             self.paragraph_updates.append((sql, params))
             self.events.append("paragraph_write")
             return []
@@ -167,8 +187,10 @@ def _patches(recorder, env, **pipeline_overrides):
         # dynamic GA resolution: default "nothing found anywhere" so tests
         # stay hermetic (no cache reads, no web search)
         "resolve_ga_anchor": AsyncMock(return_value=None),
-        # _converge auto-generates a generic paragraph for converged envs
+        # _converge auto-generates dual generic background and closing for converged envs
         "render_generic_paragraph": AsyncMock(return_value="自动生成的通用段落。"),
+        "render_generic_background": AsyncMock(return_value="自动生成的通用背景。"),
+        "render_generic_closing": AsyncMock(return_value="自动生成的通用结尾。"),
     }
     default_overrides.update(pipeline_overrides)
 
@@ -253,41 +275,67 @@ class TestConvergence:
         不进内存 env、不随 env.save() 走。"""
         env = _env(industry="物流行业")
         recorder = Recorder()
-        mock_render = AsyncMock(return_value="自动生成的通用段落。")
-        result, mocks = await _run(env, recorder, render_generic_paragraph=mock_render)
+        mock_bg = AsyncMock(return_value="自动生成的通用背景。")
+        mock_cl = AsyncMock(return_value="自动生成的通用结尾。")
+        result, mocks = await _run(
+            env,
+            recorder,
+            render_generic_background=mock_bg,
+            render_generic_closing=mock_cl,
+        )
 
         assert result.status == "verified"
-        mock_render.assert_awaited_once()
-        assert mock_render.await_args is not None
-        kwargs = mock_render.await_args.kwargs
+        mock_bg.assert_awaited_once()
+        mock_cl.assert_awaited_once()
+        assert mock_bg.await_args is not None
+        kwargs = mock_bg.await_args.kwargs
         assert kwargs["industry"] == "物流行业"
         assert kwargs["candidate"] == env.candidate_fields()
-        assert env.generic_paragraph is None  # in-memory env stays untouched
+        assert env.generic_background is None  # in-memory env stays untouched
+        assert env.generic_closing is None
         assert "env_save" in recorder.events
         assert recorder.events.index("paragraph_write") > recorder.events.index(
             "env_save"
         ), "段落必须在验证结果落库之后才写"
         assert len(recorder.paragraph_updates) == 1
         sql, params = recorder.paragraph_updates[0]
-        assert params["paragraph"] == "自动生成的通用段落。"
+        assert params["bg"] == "自动生成的通用背景。"
+        assert params["cl"] == "自动生成的通用结尾。"
+        assert params["paragraph"] == "自动生成的通用背景。\n\n自动生成的通用结尾。"
         assert params["fence"] == TOKEN
-        # WHERE 双条件：token 未轮换 + DB 段落仍为空白
+        # WHERE 双条件：token 未轮换 + DB 双段仍为空白
         assert "verification_token = $fence" in sql
-        assert "generic_paragraph = NONE OR string::trim(generic_paragraph) = ''" in sql
+        assert (
+            "(generic_background = NONE OR string::trim(generic_background) = '')"
+            in sql
+        )
+        assert "(generic_closing = NONE OR string::trim(generic_closing) = '')" in sql
 
     @pytest.mark.asyncio
     async def test_converge_generates_generic_paragraph_when_whitespace_only(self):
-        """段落是纯空白（"  \\n  "）等同于为空：必须触发生成，围栏 UPDATE 的
+        """段落是纯空白（"  \n  "）等同于为空：必须触发生成，围栏 UPDATE 的
         WHERE 也按 trim 后判空，能把旧空白值覆盖掉。"""
-        env = _env(generic_paragraph="  \n  ")
+        env = _env(generic_background="  \n  ", generic_closing="   ")
         recorder = Recorder()
-        mock_render = AsyncMock(return_value="空白后生成的段落。")
-        result, mocks = await _run(env, recorder, render_generic_paragraph=mock_render)
+        mock_bg = AsyncMock(return_value="空白后生成的背景。")
+        mock_cl = AsyncMock(return_value="空白后生成的结尾。")
+        result, mocks = await _run(
+            env,
+            recorder,
+            render_generic_background=mock_bg,
+            render_generic_closing=mock_cl,
+        )
 
         assert result.status == "verified"
-        mock_render.assert_awaited_once()
+        mock_bg.assert_awaited_once()
+        mock_cl.assert_awaited_once()
         assert len(recorder.paragraph_updates) == 1
-        assert recorder.paragraph_updates[0][1]["paragraph"] == "空白后生成的段落。"
+        assert recorder.paragraph_updates[0][1]["bg"] == "空白后生成的背景。"
+        assert recorder.paragraph_updates[0][1]["cl"] == "空白后生成的结尾。"
+        assert (
+            recorder.paragraph_updates[0][1]["paragraph"]
+            == "空白后生成的背景。\n\n空白后生成的结尾。"
+        )
 
     @pytest.mark.asyncio
     async def test_converge_needs_review_also_generates_generic_paragraph(self):
@@ -301,32 +349,51 @@ class TestConvergence:
 
         env = _env(industry="物流行业")
         recorder = Recorder()
-        mock_render = AsyncMock(return_value="待复核环境的通用段落。")
+        mock_bg = AsyncMock(return_value="待复核环境的通用背景。")
+        mock_cl = AsyncMock(return_value="待复核环境的通用结尾。")
         result, mocks = await _run(
-            env, recorder, lanes=lanes, render_generic_paragraph=mock_render
+            env,
+            recorder,
+            lanes=lanes,
+            render_generic_background=mock_bg,
+            render_generic_closing=mock_cl,
         )
 
         assert result.status == "needs_review"
         assert env.status == "needs_review"
-        mock_render.assert_awaited_once()
-        assert mock_render.await_args is not None
-        kwargs = mock_render.await_args.kwargs
+        mock_bg.assert_awaited_once()
+        mock_cl.assert_awaited_once()
+        assert mock_bg.await_args is not None
+        kwargs = mock_bg.await_args.kwargs
         assert kwargs["industry"] == "物流行业"
         assert len(recorder.paragraph_updates) == 1
         assert recorder.paragraph_updates[0][1] is not None
-        assert recorder.paragraph_updates[0][1]["paragraph"] == "待复核环境的通用段落。"
+        assert (
+            recorder.paragraph_updates[0][1]["paragraph"]
+            == "待复核环境的通用背景。\n\n待复核环境的通用结尾。"
+        )
 
     @pytest.mark.asyncio
     async def test_converge_keeps_existing_generic_paragraph(self):
         """用户已写过的段落绝不被自动生成覆盖。"""
-        env = _env(generic_paragraph="用户手写的段落。")
+        env = _env(
+            generic_background="用户手写的背景。", generic_closing="用户手写的结尾。"
+        )
         recorder = Recorder()
-        mock_render = AsyncMock(return_value="不应出现的自动段落。")
-        result, mocks = await _run(env, recorder, render_generic_paragraph=mock_render)
+        mock_bg = AsyncMock(return_value="不应出现的自动背景。")
+        mock_cl = AsyncMock(return_value="不应出现的自动结尾。")
+        result, mocks = await _run(
+            env,
+            recorder,
+            render_generic_background=mock_bg,
+            render_generic_closing=mock_cl,
+        )
 
         assert result.status == "verified"
-        mock_render.assert_not_awaited()
-        assert env.generic_paragraph == "用户手写的段落。"
+        mock_bg.assert_not_awaited()
+        mock_cl.assert_not_awaited()
+        assert env.generic_background == "用户手写的背景。"
+        assert env.generic_closing == "用户手写的结尾。"
         assert recorder.paragraph_updates == []
 
     @pytest.mark.asyncio
@@ -336,12 +403,18 @@ class TestConvergence:
         """生成抛异常只是 warning：状态/快照/进度照常落库。"""
         env = _env()
         recorder = Recorder()
-        mock_render = AsyncMock(side_effect=RuntimeError("model boom"))
-        result, mocks = await _run(env, recorder, render_generic_paragraph=mock_render)
+        mock_bg = AsyncMock(side_effect=RuntimeError("model boom"))
+        result, mocks = await _run(
+            env,
+            recorder,
+            render_generic_background=mock_bg,
+        )
 
         assert result.status == "verified"
         assert env.status == "verified"
         assert env.generic_paragraph is None
+        assert env.generic_background is None
+        assert env.generic_closing is None
         assert env.verified_snapshot and "frozen_at" in env.verified_snapshot
         assert env.verification_progress is not None
         assert env.verification_progress["stage"] == "done"
@@ -353,13 +426,26 @@ class TestConvergence:
         """运行中用户保存的段落（DB 有、内存空）必须在 env.save() 前合并回
         内存，否则全字段 save 会回滚用户写入；合并后不再触发生成。"""
         env = _env()
-        recorder = Recorder(db_generic_paragraph="用户运行中保存的段落。")
-        mock_render = AsyncMock(return_value="不应生成。")
-        result, mocks = await _run(env, recorder, render_generic_paragraph=mock_render)
+        recorder = Recorder(
+            db_generic_paragraph="用户运行中保存的段落。",
+            db_generic_background="用户运行中保存的背景。",
+            db_generic_closing="用户运行中保存的结尾。",
+        )
+        mock_bg = AsyncMock(return_value="不应生成。")
+        mock_cl = AsyncMock(return_value="不应生成。")
+        result, mocks = await _run(
+            env,
+            recorder,
+            render_generic_background=mock_bg,
+            render_generic_closing=mock_cl,
+        )
 
         assert result.status == "verified"
         assert env.generic_paragraph == "用户运行中保存的段落。"
-        mock_render.assert_not_awaited()
+        assert env.generic_background == "用户运行中保存的背景。"
+        assert env.generic_closing == "用户运行中保存的结尾。"
+        mock_bg.assert_not_awaited()
+        mock_cl.assert_not_awaited()
         assert recorder.paragraph_updates == []
 
     @pytest.mark.asyncio
@@ -369,11 +455,17 @@ class TestConvergence:
         env = _env()
         # 第一次 token 读（收敛围栏）返回原 token，之后读返回轮换值
         recorder = Recorder(rotate_token_after=1)
-        mock_render = AsyncMock(return_value="迟到的段落。")
-        result, mocks = await _run(env, recorder, render_generic_paragraph=mock_render)
+        mock_bg = AsyncMock(return_value="迟到的背景。")
+        mock_cl = AsyncMock(return_value="迟到的结尾。")
+        result, mocks = await _run(
+            env,
+            recorder,
+            render_generic_background=mock_bg,
+            render_generic_closing=mock_cl,
+        )
 
         assert result.status == "verified"
-        mock_render.assert_awaited_once()
+        mock_bg.assert_awaited_once()
         assert recorder.paragraph_updates == []
 
     @pytest.mark.asyncio

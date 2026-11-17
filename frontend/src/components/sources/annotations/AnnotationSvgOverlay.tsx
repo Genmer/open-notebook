@@ -21,7 +21,7 @@ import type { Quad } from '@/lib/pdf/annotation-anchor'
 export const ANNOTATION_COLORS = ['gold', 'fern', 'plum', 'slate', 'clay'] as const
 export type AnnotationColor = (typeof ANNOTATION_COLORS)[number]
 
-export const ANNOTATION_LINE_STYLES = ['wavy', 'straight'] as const
+export const ANNOTATION_LINE_STYLES = ['wavy', 'straight', 'mark'] as const
 export type AnnotationLineStyle = (typeof ANNOTATION_LINE_STYLES)[number]
 
 export interface OverlayAnnotation {
@@ -175,10 +175,13 @@ export default function AnnotationSvgOverlay({
       <g transform={`scale(1,-1) translate(0,${fmt(-userHeight)})`}>
         {annotations.map((annotation) => {
           const isActive = annotation.id === activeId
+          // mark = highlighter: wash rects only, no inked line
           const d =
             annotation.lineStyle === 'wavy'
               ? buildWavyPath(annotation.quads)
-              : buildStraightPath(annotation.quads)
+              : annotation.lineStyle === 'straight'
+                ? buildStraightPath(annotation.quads)
+                : undefined
           const washStyle = { fill: `var(--anno-${annotation.color}-paper)` }
           return (
             <g
@@ -220,18 +223,20 @@ export default function AnnotationSvgOverlay({
                   </Fragment>
                 )
               })}
-              <path
-                d={d}
-                fill="none"
-                strokeWidth={INK_STROKE_WIDTH}
-                vectorEffect="non-scaling-stroke"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                style={{
-                  stroke: `var(--anno-${annotation.color}-ink)`,
-                  ...(isActive ? { filter: ACTIVE_INK_FILTER } : null),
-                }}
-              />
+              {d && (
+                <path
+                  d={d}
+                  fill="none"
+                  strokeWidth={INK_STROKE_WIDTH}
+                  vectorEffect="non-scaling-stroke"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{
+                    stroke: `var(--anno-${annotation.color}-ink)`,
+                    ...(isActive ? { filter: ACTIVE_INK_FILTER } : null),
+                  }}
+                />
+              )}
             </g>
           )
         })}

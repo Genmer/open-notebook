@@ -4,6 +4,7 @@
 export const MIN_SPAN_MONTHS = 6
 export const MAX_SPAN_MONTHS = 10
 export const MIN_END_AGE_MONTHS = 13
+export const DEFAULT_RECOMMENDED_SPAN_MONTHS = 7
 
 const MONTH_RE = /^\d{4}\.(?:0[1-9]|1[0-2])$/
 
@@ -41,6 +42,24 @@ function divmod(a: number, b: number): [number, number] {
 
 export function latestAllowedEnd(now: Date = new Date()): string {
   return shiftMonth(nowMonth(now), -MIN_END_AGE_MONTHS)
+}
+
+export function inferDefaultPeriod(currentDate?: Date): {
+  start: string
+  end: string
+} {
+  const now = currentDate ?? new Date()
+  const end = latestAllowedEnd(now)
+  const start = shiftMonth(end, -(DEFAULT_RECOMMENDED_SPAN_MONTHS - 1))
+  return { start, end }
+}
+
+export function isPeriodValid(
+  start: string | null | undefined,
+  end: string | null | undefined,
+  now: Date = new Date()
+): boolean {
+  return validatePeriod(start, end, 'mock', now).length === 0
 }
 
 export function spanMonths(

@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -11,6 +11,7 @@ import { SuggestRewritePanel } from '@/components/project-envs/SuggestRewritePan
 import { cn } from '@/lib/utils'
 import { Check, ChevronDown, Loader2, RefreshCw, X, AlertTriangle, ShieldCheck, Sparkles } from 'lucide-react'
 import { useTranslation } from '@/lib/hooks/use-translation'
+import { formatStreamElapsed } from '@/lib/ruankao/stream-metrics'
 import {
   useDismissClaim,
   useProjectEnv,
@@ -524,6 +525,26 @@ export function VerificationPanel({ envId, onCancel }: VerificationPanelProps) {
   const lanes: ProjectEnvLane[] = isMock ? ['B', 'C'] : LANES
   const phaseKeys = isMock ? MOCK_PHASE_KEYS : REAL_PHASE_KEYS
 
+  // mock 草稿=worker job 已有进度，仅补本地 1Hz 秒表（复用 common.llmStream.elapsed
+  // 键）；pending 起算、离开 pending 清零，与流式面板同一展示口径
+  const pendingStartedRef = useRef<number | null>(null)
+  const [elapsedMs, setElapsedMs] = useState(0)
+  const isPendingData = data?.status === 'pending'
+  useEffect(() => {
+    if (!isPendingData) {
+      pendingStartedRef.current = null
+      setElapsedMs(0)
+      return
+    }
+    if (pendingStartedRef.current == null) pendingStartedRef.current = Date.now()
+    const id = setInterval(() => {
+      if (pendingStartedRef.current != null) {
+        setElapsedMs(Date.now() - pendingStartedRef.current)
+      }
+    }, 1000)
+    return () => clearInterval(id)
+  }, [isPendingData])
+
   if (isLoading || !data) {
     return (
       <div className="flex items-center justify-center py-10 text-muted-foreground">
@@ -584,8 +605,12 @@ export function VerificationPanel({ envId, onCancel }: VerificationPanelProps) {
               <Loader2 className="h-4 w-4 animate-spin" />
               {stageLabel(progress?.stage, t)}
             </span>
-            <span className="text-xs text-muted-foreground">
+            <span className="text-xs text-muted-foreground tabular-nums">
               {progress?.percent ?? 0}%
+              {' · '}
+              {t('common.llmStream.elapsed', {
+                value: formatStreamElapsed(elapsedMs),
+              })}
             </span>
           </div>
           <Progress value={progress?.percent ?? 0} />

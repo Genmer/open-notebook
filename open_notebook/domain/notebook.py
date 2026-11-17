@@ -414,6 +414,9 @@ class Notebook(ObjectModel):
 class Asset(BaseModel):
     file_path: Optional[str] = None
     url: Optional[str] = None
+    # 文本粘贴来源无实体文件：filename 记录用户选择的保存格式（.txt/.md），
+    # 下载端点用 full_text 现场合成文件
+    filename: Optional[str] = None
 
 
 class SourceEmbedding(ObjectModel):

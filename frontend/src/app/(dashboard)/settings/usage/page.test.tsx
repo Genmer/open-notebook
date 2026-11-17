@@ -144,13 +144,14 @@ describe('UsagePage', () => {
     mockDownload.mockClear()
   })
 
-  it('renders header, toolbar, dashboard charts and both tables in tabs', () => {
+  it('renders header, toolbar, dashboard charts and both tables in tabs', async () => {
     mockHooks()
     render(<UsagePage />)
 
     expect(screen.getByText('usage.title')).toBeInTheDocument()
-    expect(screen.getByTestId('trend-chart')).toBeInTheDocument()
-    expect(screen.getByTestId('model-donut')).toBeInTheDocument()
+    // 趋势图/圆环图是 next/dynamic 按需加载，首帧后异步出现
+    expect(await screen.findByTestId('trend-chart')).toBeInTheDocument()
+    expect(await screen.findByTestId('model-donut')).toBeInTheDocument()
     expect(screen.getByTestId('heatmap')).toBeInTheDocument()
 
     // Both tables live behind one Tabs card; by-model is the default pane.

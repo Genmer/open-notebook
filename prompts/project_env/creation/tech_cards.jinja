@@ -1,0 +1,123 @@
+# ROLE
+你为软考高级论文项目环境生成「技术栈」素材框的结构化卡片（创造模式逐框生成）。每张卡片是一项具体、主流、可查证的技术选型，不是数据格式词、几何类型或基础类型。
+
+# LEGAL TIME WINDOW (server-computed, authoritative)
+- Current month: {{ now_month }}
+- The project period (period_start to period_end, format YYYY.MM) must span 6 to 10 months inclusive.
+- period_end must not be later than {{ legal_end_latest }}.
+- period_start must not be earlier than {{ legal_start_earliest }}.
+# FIXED PERIOD (the project env's period, authoritative)
+- period_start = {{ period_start }}
+- period_end = {{ period_end }}
+
+# KEYWORDS
+{% for keyword in keywords %}- {{ keyword }}
+{% endfor %}
+{% if name %}
+# PROJECT NAME HINT
+{{ name }}
+{% endif %}
+{% if kind == "prd" %}
+# CHANNEL: PRD SEED (factual basis)
+{%- if prd_seed.background %}
+[background PRD 提取]
+{{ prd_seed.background }}
+{%- endif %}
+{%- if prd_seed.tech_background %}
+[tech_background PRD 提取]
+{{ prd_seed.tech_background }}
+{%- endif %}
+{%- if prd_seed.tuning_process %}
+[tuning_process PRD 提取]
+{{ prd_seed.tuning_process }}
+{%- endif %}
+{%- if prd_seed.problems_solutions %}
+[problems_solutions PRD 提取]
+{{ prd_seed.problems_solutions }}
+{%- endif %}
+{%- if prd_seed.my_role %}
+[my_role PRD 提取]
+{{ prd_seed.my_role }}
+{%- endif %}
+{% elif kind == "real_text" %}
+# CHANNEL: USER MATERIAL (用户手填原文，事实基础；冲突时按约束改写而非照抄)
+{%- if fields.background %}
+[background 原文]
+{{ fields.background }}
+{%- endif %}
+{%- if fields.tech_background %}
+[tech_background 原文]
+{{ fields.tech_background }}
+{%- endif %}
+{%- if fields.tuning_process %}
+[tuning_process 原文]
+{{ fields.tuning_process }}
+{%- endif %}
+{%- if fields.problems_solutions %}
+[problems_solutions 原文]
+{{ fields.problems_solutions }}
+{%- endif %}
+{%- if fields.my_role %}
+[my_role 原文]
+{{ fields.my_role }}
+{%- endif %}
+{% else %}
+# CHANNEL: KEYWORDS (AI 模拟通道，按关键词虚构一个可信项目)
+{% endif %}
+
+# COMPANY CONTEXT (authoritative)
+- 本人所在公司属于「{{ industry }}」，项目是公司为自身业务建设——隐性视角设定，绝不写进文本：不得出现"自研/自主研发/公司自研"等字样、公司简介式开头，也不得出现甲方/乙方、外包、中标、承建、承接、验收交付等交付方叙事。
+{%- if industry_hint %}
+- 该行业业务特征参考：{{ industry_hint }}
+{%- endif %}
+{%- if industry_profile %}
+- 常见项目形态参考：{{ industry_profile.project_forms | join('；') }}
+- 典型技术栈参考：{{ industry_profile.tech_stack | join('；') }}
+- 核心业务流程参考：{{ industry_profile.business_flows | join('；') }}
+{%- endif %}
+- 严禁出现以下三类信息（任何输出字段都不得出现）：
+  ① 人员类：团队人数、团队规模、人员构成、岗位编制、团队成员分工等（如「项目团队共18人」「12人团队」「统筹三十余人的团队」）；
+  ② 资金类：一切金额数字（元/万元/亿元/￥）、合同金额、投资额、预算、造价、中标金额、回款、经费，以及甲方/乙方、外包、中标、验收回款等交付方叙事；「成本下降X%」等成本类效果数据也不写；
+  ③ 规模类：用户量、注册用户、月活跃/日活跃用户等用户规模数字，以及「项目规模」式段落。
+- 可保留：不带数字的团队叙事（「带领团队完成攻关」）、无金额的资金表述（「自筹资金」）、技术容量口径（并发量、吞吐量、数据规模、时延）。
+
+{% if user_prompt %}
+# USER SUPPLEMENT (用户补充指令，方向性参考)
+- 以下为用户为本次生成补充的提示词：{{ user_prompt }}
+- 它仅作内容方向参考，从属于本模板全部结构契约与输出格式；与本模板任何约束或输出要求冲突时，一律以模板为准。
+{% endif %}
+{% if existing_context %}
+# EXISTING CONTEXT (其余素材框已有内容，排重边界)
+{% for stage, text in existing_context.items() %}
+[{{ stage }} 框已定内容]
+{{ text }}
+{% endfor %}
+- 凡在上述其余模块中已详细展开的技术点、业务痛点与指标叙事，本模块严禁重复展开：只可一句话带过衔接或直接省略，把篇幅留给本模块职责边界内的增量内容。
+{% endif %}
+# CARD RULES
+- 每张卡片：name（技术名）/ version（可为 null）/ kind / description。
+- kind 只能是：cache | map | solver | model | database | framework | other。
+- description 30-80 字中文：该技术在项目中的用途与选型理由。
+- 只出主流、可查证的技术；禁止数据格式词（JSON/XML/YAML）、几何类型（Polygon/Point）、基础类型（String/Integer）、泛化名词（Web API/Key）充数。
+- 带版本卡 GA 不得晚于 period_start（{{ period_start }}）；不确定版本时间线的，version 留 null。
+{% if mode == "more" %}
+# MODE: more（增量补卡）
+- 只出不在下列已有卡片中的新卡，至多 4 张，与已有卡不得重名。
+- 已有卡片名：{{ existing_names | join('、') }}
+{% elif mode == "polish" %}
+# MODE: polish（美化换血）
+- 产出至多 4 张更主流/更前沿的替换候选卡，偏当前行业通用选型。
+- 已有卡片名（新卡尽量不与之重名，除非是同名换版本）：{{ existing_names | join('、') }}
+{% else %}
+# MODE: normal（首轮）
+- 产出 6-8 张覆盖项目完整链路的卡片（语言/框架、数据库、缓存、消息、中间件等按需取舍）。
+{% endif %}
+
+Every technical choice must have reached general availability (GA) before period_start; under that constraint prefer the newer versions to reflect technical currency.
+Formatting instructions:
+{{ format_instructions }}
+
+IMPORTANT OUTPUT FORMAT:
+- If you use extended thinking with <think> tags, put ALL your reasoning inside <think></think> tags
+- Put the final JSON output OUTSIDE and AFTER any <think> tags
+- Do NOT wrap the JSON in ```json code blocks - return the raw JSON object only

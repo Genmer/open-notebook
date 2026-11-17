@@ -1,6 +1,7 @@
 'use client'
 
 import { useMemo } from 'react'
+import dynamic from 'next/dynamic'
 import { AppShell } from '@/components/layout/AppShell'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -15,7 +16,10 @@ import { useTranslation } from '@/lib/hooks/use-translation'
 import { useStorageSummary } from '@/lib/hooks/use-storage'
 import { formatBytes } from '@/lib/utils/format'
 import { cn } from '@/lib/utils'
-import StorageDiskDonut from '@/components/storage/StorageDiskDonut'
+// recharts 整包较重，圆环图按需加载（照 PdfSourceViewer 的 dynamic 先例）
+const StorageDiskDonut = dynamic(() => import('@/components/storage/StorageDiskDonut'), {
+  ssr: false,
+})
 
 // Literal i18n keys: the unused-key test greps source for these strings.
 const CATEGORY_KEYS: Record<string, string> = {

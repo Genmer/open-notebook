@@ -1,15 +1,21 @@
 import { StrictMode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { QuickAskHost } from './QuickAskHost'
+import { pushQuickAskContext } from '@/lib/quick-ask/context-inject'
 import { QuickChatError, type QuickChatMessage } from '@/lib/api/quick-chat'
+import { toast } from 'sonner'
 
 const { streamMock, agentsListMock, modelsListMock } = vi.hoisted(() => ({
   streamMock: vi.fn(),
   agentsListMock: vi.fn(),
   modelsListMock: vi.fn(),
+}))
+
+vi.mock('sonner', () => ({
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }))
 
 // 流式端点 mock（importOriginal 保留 QuickChatError 真类供错误映射测试用）
@@ -71,12 +77,15 @@ describe('QuickAskHost', () => {
     modelsListMock.mockReset().mockResolvedValue([
       { id: 'model:glm', name: 'GLM', type: 'language', provider: 'zhipu' },
     ])
+    vi.mocked(toast.info).mockClear()
+    vi.mocked(toast.warning).mockClear()
   })
 
   it('启动钮 → 侧边卡打开，空态可见；关闭还原启动钮', () => {
     renderHost()
     openPanel()
     expect(screen.getByTestId('quick-ask-empty')).toBeInTheDocument()
+    expect(screen.getByLabelText('quickAsk.agentLabel')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('quick-ask-close'))
     expect(screen.queryByTestId('quick-ask-panel')).not.toBeInTheDocument()
     expect(screen.getByTestId('quick-ask-launcher')).toBeInTheDocument()
@@ -242,5 +251,77 @@ describe('QuickAskHost', () => {
     expect(screen.getByTestId('quick-ask-turn-user')).toHaveTextContent('历史问题甲')
     expect(screen.getByTestId('quick-ask-turn-assistant')).toHaveTextContent('历史回答乙')
     expect(localStorage.getItem('quickask:turns')).not.toBeNull()
+  })
+
+  it('注入通道：关闭状态下 push 也能打开侧卡并出现芯片', () => {
+    renderHost()
+    // push 发生在 act 外会异步排队，act 内同步驱动 setState
+    act(() => {
+      pushQuickAskContext({ label: '摘要', text: '整段摘要文本' })
+    })
+    expect(screen.getByTestId('quick-ask-panel')).toBeInTheDocument()
+    const context = screen.getByTestId('quick-ask-context')
+    expect(within(context).getByText('摘要')).toBeInTheDocument()
+  })
+
+  it('注入通道：push 的块随问题发送，contextBlocks 携带 {label,text}', async () => {
+    renderHost()
+    openPanel()
+    act(() => {
+      pushQuickAskContext({ label: '摘要', text: '整段摘要文本' })
+    })
+    streamMock.mockImplementation(async () => '答')
+    typeAndSend('结合该段回答')
+    await waitFor(() =>
+      expect(screen.getByTestId('quick-ask-turn-assistant')).toBeInTheDocument(),
+    )
+    const call = streamMock.mock.calls[0][0]
+    expect(call.contextBlocks).toEqual([
+      { label: '摘要', text: '整段摘要文本' },
+    ])
+    expect(call.messages[0].contextLabels).toEqual(['摘要'])
+  })
+
+  it('注入通道：label+text 相同的重复块被去重并提示', () => {
+    renderHost()
+    act(() => {
+      pushQuickAskContext({ label: '摘要', text: '整段摘要文本' })
+    })
+    act(() => {
+      pushQuickAskContext({ label: '摘要', text: '整段摘要文本' })
+    })
+    const context = screen.getByTestId('quick-ask-context')
+    expect(within(context).getAllByText('摘要')).toHaveLength(1)
+    expect(toast.info).toHaveBeenCalledWith('quickAsk.alreadyAdded')
+  })
+
+  it('注入通道：label+text 相同的重复块被去重（同 label 不同文本保留）', () => {
+    renderHost()
+    act(() => {
+      pushQuickAskContext({ label: '摘要', text: '整段摘要文本' })
+      pushQuickAskContext({ label: '摘要', text: '整段摘要文本' })
+      pushQuickAskContext({ label: '摘要', text: '另一段摘要文本' }) // 同 label 不同文本 → 保留
+    })
+    const context = screen.getByTestId('quick-ask-context')
+    expect(within(context).getAllByText('摘要')).toHaveLength(2)
+    expect(toast.info).toHaveBeenCalledTimes(1)
+  })
+
+  it('注入通道：上限 12 块，超出 toast 提示不再追加', () => {
+    renderHost()
+    act(() => {
+      for (let i = 0; i < 14; i++) {
+        pushQuickAskContext({ label: `论点${i}`, text: `第 ${i} 段正文` })
+      }
+    })
+    const context = screen.getByTestId('quick-ask-context')
+    for (let i = 0; i < 12; i++) {
+      expect(within(context).getByText(`论点${i}`)).toBeInTheDocument()
+    }
+    expect(within(context).queryByText('论点12')).not.toBeInTheDocument()
+    expect(within(context).queryByText('论点13')).not.toBeInTheDocument()
+    // 第 13、14 次 push 各提示一次上限（全局 t() mock 返回键串）
+    expect(toast.warning).toHaveBeenCalledTimes(2)
+    expect(toast.warning).toHaveBeenCalledWith('quickAsk.pickLimit')
   })
 })

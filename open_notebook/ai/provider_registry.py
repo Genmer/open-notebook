@@ -110,6 +110,9 @@ _PROVIDER_SPECS: Tuple[ProviderSpec, ...] = (
         display_name="Google AI",
         modalities=_ALL_MODALITIES,
         required_any_env=("GOOGLE_API_KEY", "GEMINI_API_KEY"),
+        # esperanto's GoogleLanguageModel reads GEMINI_API_BASE_URL; declaring it
+        # here makes credential base_url reach the client (ADR-012 mechanism).
+        optional_env=("GEMINI_API_BASE_URL",),
         test_model="gemini-flash-latest",
         docs_url="https://aistudio.google.com/app/apikey",
     ),

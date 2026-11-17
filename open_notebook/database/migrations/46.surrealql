@@ -1,0 +1,2 @@
+DEFINE FIELD IF NOT EXISTS generic_background ON TABLE project_env FLEXIBLE TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS generic_closing ON TABLE project_env FLEXIBLE TYPE option<string>;

@@ -12,12 +12,13 @@ You write the three FIXED PARTS (固定件) of a 软考高级 exam essay as fill
 {% endfor %}
 
 # OUTPUT — three parts, each with its own formula
-1. abstract (摘要): no more than 300 Chinese characters, punctuation included. Four elements in order: 行业/业务背景一句 → 本人角色 → 核心方案（点出 1-2 个关键技术）→ 量化效果（至少一处数字口径）。
-2. background (项目背景): about 500 characters. Formula: 行业趋势与业务痛点（含量化基线）→ 我司为自身业务启动 {{ name }} 项目建设 → 项目周期与规模 → 本人角色与职责。
+1. abstract (摘要): no more than 300 Chinese characters, punctuation included. Four elements in order: 行业/业务背景一句（交代立项动因）→ 本人角色（绝无经费人员）→ 核心方案（点出 1-2 个关键技术）→ 量化效果（至少一处数字口径）。
+2. background (项目背景): about 500 characters. Formula: 行业趋势与宏观背景（1-2句）→ 业务痛点与立项动机（为什么要新立项，1-2句）→ 我司启动 {{ name }} 项目建设 → 本人角色与职责（【严禁】出现任何研发经费与人员规模）→ 核心技术架构与关键指标。
 3. closing (结尾): about 400 characters. Formula: 效果回顾（三类量化口径：降比例/提倍数/缩周期，与背景痛点呼应）→ 一段反思或不足（做过的人才会写的弯路）→ 一句主题收束（不喊口号）。
 
 # CONSTRAINTS
 - Each part must contain `____` (four underscores) at every spot a per-project fact must be filled in on exam day (months, counts, org names, versions, metrics…).
+- 【绝对红线禁令】严禁出现任何研发经费、投资金额、项目预算、团队人员数量、研发人员规模或其填空占位符（如严禁出现“经费____万元”、“人员____人”等）。
 - Mark 2-4 key technique phrases per part with <u>...</u>.
 - 第一人称（我/笔者/本人所在团队）；不得出现公司名或真实人名——一律 `____` 占位。
 - 隐性视角设定：本项目是本人所在公司为自身业务建设，绝不写明。不得出现"自研/自主研发/公司自研"等字样；不得出现甲方/乙方、外包、中标、承建、承接、验收交付等交付方叙事；素材里若有承建方措辞，改写为公司自身视角表述。

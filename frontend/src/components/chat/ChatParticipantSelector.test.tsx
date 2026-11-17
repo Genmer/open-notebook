@@ -160,6 +160,7 @@ describe('ChatParticipantSelector', () => {
     render(
       <ChatParticipantSelector value={{ agent: null, modelOverride: null }} onChange={vi.fn()} />
     )
+    expect(screen.getByText('chat.groupAgents')).toBeInTheDocument()
     expect(screen.getByRole('option', { name: /Researcher/ })).toBeInTheDocument()
     // embedding models are filtered out; disabled agents are hidden
     expect(screen.queryByRole('option', { name: /Writer/ })).not.toBeInTheDocument()

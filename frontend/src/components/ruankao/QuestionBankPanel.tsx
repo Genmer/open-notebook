@@ -65,7 +65,7 @@ import {
   ruankaoQuestionsApi,
 } from '@/lib/api/ruankao-questions'
 import { writeCoachHandoff } from '@/lib/ruankao/coach-handoff'
-import { GenerationStatusPanel } from '@/components/ruankao/GenerationStatusPanel'
+import { LlmProgressPanel } from '@/components/common/LlmProgressPanel'
 import {
   computeStreamMetrics,
   type StreamMetricsSample,
@@ -239,6 +239,11 @@ const ESSAY_ENV_NONE = '__none__'
 const ESSAY_MODEL_DEFAULT = '__default__'
 const ESSAY_TEMPLATE_NONE = '__tpl_none__'
 
+// 整篇生成环境下拉的状态徽标：仅已验证环境可注入生成（verified_snapshot
+// 门禁），其余状态统一标「未验证」让用户选前心里有数
+const ESSAY_ENV_VERIFIED_BADGE = 'projectEnvs.statusVerified'
+const ESSAY_ENV_UNVERIFIED_BADGE = 'ruankao.questionBank.essayGen.envNotVerified'
+
 const DIFFICULTY_KEYS: Record<'easy' | 'medium' | 'hard', string> = {
   easy: 'ruankao.questionBank.workbench.breakdown.difficultyEasy',
   medium: 'ruankao.questionBank.workbench.breakdown.difficultyMedium',
@@ -364,8 +369,26 @@ function BreakdownContentView({ content }: { content: BreakdownResult }) {
 
 function Q2PointsContentView({ content }: { content: Q2PointsResult }) {
   const { t } = useTranslation()
+  // 核验状态三选一，如实展示、绝不顶包（unavailable 必须明说）
+  const verification =
+    content.concept_verification === 'web'
+      ? t('ruankao.questionBank.workbench.q2.verificationWeb')
+      : content.concept_verification === 'cache'
+        ? t('ruankao.questionBank.workbench.q2.verificationCache')
+        : t('ruankao.questionBank.workbench.q2.verificationUnavailable')
   return (
     <div className="grid gap-3">
+      <Badge
+        variant="outline"
+        className={
+          content.concept_verification === 'unavailable'
+            ? 'w-fit border-warn/40 bg-warn-tint text-warn'
+            : 'w-fit border-fern/40 bg-fern-tint text-fern'
+        }
+        data-testid="ruankao-qbank-q2-verification"
+      >
+        {verification}
+      </Badge>
       <div className="grid gap-1">
         <p className="text-xs font-medium text-muted-foreground">
           {t('ruankao.questionBank.workbench.q2.frameworkTitle')}
@@ -970,8 +993,9 @@ export function QuestionBankPanel() {
   // 整篇生成（runGeneration 同款骨架）：单飞锁 + run-token 丢弃 + abort
   // 中止语义一致。请求体 = 考试元数据 + env_id + 备注（ADR-017 唯一认可
   // 的红线扩展：env 上下文由服务端解析，前端不携带 source 正文）。
-  const runEssayGeneration = (q: RuankaoQuestion) => {
-    const env = envList.find((item) => item.id === essayEnvId)
+  // envId 参数供详情页「生成整篇练习文」直通：未选环境时默认第一个可用。
+  const runEssayGeneration = (q: RuankaoQuestion, envId?: string) => {
+    const env = envList.find((item) => item.id === (envId ?? essayEnvId))
     if (!env) return // 哨兵/悬空 id：触发按钮已禁用，防御
     const token = runTokenRef.current
     const trimmedNote = essayNoteDraft.trim() || undefined
@@ -1217,9 +1241,21 @@ export function QuestionBankPanel() {
     router.push(`/ruankao?tab=essay&read=${encodeURIComponent(sourceId)}`)
   }
 
-  // D②：无对应文章 → 写一次性向导种子并切 environments tab，向导打开且
-  // 题目关键词预填（种子即焚，消费端在 EnvironmentsPanel 挂载时取走）
+  // D②：无对应文章 → 已有可选环境时直接进入整篇生成（未选环境默认取
+  // 第一个），不再把选好环境的用户引去新建向导；仅在没有任何环境时保留
+  // 一次性向导种子引导（题目关键词预填，种子即焚）
   const handleFullEssayGenerate = (q: RuankaoQuestion) => {
+    if (envList.length > 0) {
+      // 未选环境时默认取第一个「已验证」环境（生成门禁只有它能通过），
+      // 全库无已验证环境才退回第一个并在错误文案里引导去验证
+      const firstVerified = envList.find((item) => item.status === 'verified')
+      const targetEnvId = essayEnvSelected
+        ? essayEnvValue
+        : (firstVerified ?? envList[0]).id
+      if (targetEnvId !== essayEnvId) setEssayEnvId(targetEnvId)
+      runEssayGeneration(q, targetEnvId)
+      return
+    }
     writeWizardSeed(wizardSeedFromQuestion(q))
     setDetailId(null)
     router.push('/ruankao?tab=environments')
@@ -1847,7 +1883,7 @@ export function QuestionBankPanel() {
                         <div className="grid gap-3 border-t px-3 py-3">
                           {generating && (
                             <>
-                              <GenerationStatusPanel
+                              <LlmProgressPanel
                                 title={t(KIND_TITLE_KEYS[kind])}
                                 metrics={
                                   state.stream ?? {
@@ -1975,7 +2011,7 @@ export function QuestionBankPanel() {
                   )
                 })}
                 {/* 第 4 区块：整篇生成。环境 Select + 可选备注 + 生成按钮；
-                    生成中并入面板级单飞（GenerationStatusPanel + 停止按钮）；
+                    生成中并入面板级单飞（LlmProgressPanel + 停止按钮）；
                     ready 展示正文（pre-wrap）/总字数/生成时间/环境名 + 复制
                     全文/重新生成（备注→确认覆盖同款）。请求体 = 考试元数据 +
                     env_id + 备注（ADR-017 唯一认可的红线扩展）。 */}
@@ -2055,6 +2091,14 @@ export function QuestionBankPanel() {
                             {envList.map((env) => (
                               <SelectItem key={env.id} value={env.id}>
                                 {env.name}
+                                <span className="ml-1.5 text-[11px] text-muted-foreground">
+                                  ·{' '}
+                                  {t(
+                                    env.status === 'verified'
+                                      ? ESSAY_ENV_VERIFIED_BADGE
+                                      : ESSAY_ENV_UNVERIFIED_BADGE,
+                                  )}
+                                </span>
                               </SelectItem>
                             ))}
                           </SelectContent>
@@ -2121,7 +2165,7 @@ export function QuestionBankPanel() {
                     </div>
                     {essayBlock.phase === 'generating' && (
                       <>
-                        <GenerationStatusPanel
+                        <LlmProgressPanel
                           title={t('ruankao.questionBank.essayGen.title')}
                           metrics={
                             essayBlock.stream ?? {

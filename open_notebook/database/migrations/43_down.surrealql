@@ -1,0 +1,2 @@
+REMOVE FIELD prd_content ON project_env;
+REMOVE FIELD prd_filename ON project_env;

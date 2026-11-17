@@ -3,17 +3,24 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { GenericParagraphSection } from './GenericParagraphSection'
-import { useGenerateGenericParagraph } from '@/lib/hooks/use-project-envs'
+import {
+  useGenerateGenericDual,
+  useGenerateGenericParagraph,
+} from '@/lib/hooks/use-project-envs'
 import { projectEnvsApi } from '@/lib/api/project-envs'
 import type { ProjectEnv } from '@/lib/types/api'
 
 vi.mock('@/lib/hooks/use-project-envs', () => ({
   useGenerateGenericParagraph: vi.fn(),
+  useGenerateGenericDual: vi.fn(),
 }))
 
 vi.mock('@/lib/api/project-envs', () => ({
   projectEnvsApi: {
     generateGenericParagraph: vi.fn(),
+    generateGenericBackground: vi.fn(),
+    generateGenericClosing: vi.fn(),
+    generateGenericDual: vi.fn(),
     update: vi.fn(),
   },
 }))
@@ -25,6 +32,7 @@ vi.mock('sonner', () => ({
 import { toast } from 'sonner'
 
 const mockUseGenerate = vi.mocked(useGenerateGenericParagraph)
+const mockUseGenerateDual = vi.mocked(useGenerateGenericDual)
 const mockGenerate = vi.mocked(projectEnvsApi.generateGenericParagraph)
 const mockUpdate = vi.mocked(projectEnvsApi.update)
 
@@ -93,6 +101,10 @@ describe('GenericParagraphSection', () => {
       mutate: vi.fn(),
       isPending: false,
     } as unknown as ReturnType<typeof useGenerateGenericParagraph>)
+    mockUseGenerateDual.mockReturnValue({
+      mutate: vi.fn(),
+      isPending: false,
+    } as unknown as ReturnType<typeof useGenerateGenericDual>)
   })
 
   it('空段落挂载 → 静默自动 generate + update 持久化 + invalidate，无 toast', async () => {
@@ -290,5 +302,104 @@ describe('GenericParagraphSection', () => {
     ).toBeNull()
     expect(mockGenerate).not.toHaveBeenCalled()
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('双段内容存在 → 渲染双段卡片与独立编辑/复制控件', async () => {
+    const env = mockEnv({
+      generic_background: '通用背景段落，详述立项动因与业务痛点。',
+      generic_closing: '通用结尾段落，包含深度反思与架构权衡。',
+      generic_paragraph: '通用背景段落，详述立项动因与业务痛点。\n\n通用结尾段落，包含深度反思与架构权衡。',
+    })
+
+    renderWithClient(<GenericParagraphSection env={env} />)
+
+    expect(screen.getByText('通用背景段落，详述立项动因与业务痛点。')).toBeDefined()
+    expect(screen.getByText('通用结尾段落，包含深度反思与架构权衡。')).toBeDefined()
+    expect(screen.queryByTestId('generic-dual-upgrade-btn')).toBeNull()
+  })
+
+  it('仅有老单段 → 渲染升级提示条并支持一键升级为双段体系', async () => {
+    const env = mockEnv({
+      generic_paragraph: '老版单段散文内容。',
+      generic_background: null,
+      generic_closing: null,
+    })
+    const mockDual = vi.mocked(projectEnvsApi.generateGenericDual)
+    mockDual.mockResolvedValue({
+      generic_background: '升级后的通用背景。',
+      generic_closing: '升级后的通用结尾。',
+    })
+    mockUpdate.mockResolvedValue(
+      mockEnv({
+        generic_background: '升级后的通用背景。',
+        generic_closing: '升级后的通用结尾。',
+        generic_paragraph: '升级后的通用背景。\n\n升级后的通用结尾。',
+      })
+    )
+
+    const { fireEvent } = await import('@testing-library/react')
+    renderWithClient(<GenericParagraphSection env={env} />)
+
+    const upgradeBtn = screen.getByTestId('generic-dual-upgrade-btn')
+    expect(upgradeBtn).toBeDefined()
+
+    fireEvent.click(upgradeBtn)
+
+    await waitFor(() => expect(mockDual).toHaveBeenCalledWith('env:1'))
+    await waitFor(() =>
+      expect(mockUpdate).toHaveBeenCalledWith('env:1', {
+        generic_background: '升级后的通用背景。',
+        generic_closing: '升级后的通用结尾。',
+        generic_paragraph: '升级后的通用背景。\n\n升级后的通用结尾。',
+      })
+    )
+    expect(toast.success).toHaveBeenCalledWith('projectEnvs.dualGeneric.upgradeSuccess')
+  })
+
+  it('成套生成双段按钮点击 → 触发 useGenerateGenericDual 并进入双段编辑态，保存落库', async () => {
+    const { fireEvent } = await import('@testing-library/react')
+    const dualMutate = vi.fn().mockImplementation((envId, options) => {
+      options?.onSuccess?.({
+        generic_background: '生成的考场通用背景。',
+        generic_closing: '生成的考场通用结尾。',
+      })
+    })
+    mockUseGenerateDual.mockReturnValue({
+      mutate: dualMutate,
+      isPending: false,
+    } as unknown as ReturnType<typeof useGenerateGenericDual>)
+    mockUpdate.mockResolvedValue(
+      mockEnv({
+        generic_background: '生成的考场通用背景。',
+        generic_closing: '生成的考场通用结尾。',
+        generic_paragraph: '生成的考场通用背景。\n\n生成的考场通用结尾。',
+      })
+    )
+
+    renderWithClient(<GenericParagraphSection env={mockEnv({ generic_paragraph: '已有' })} />)
+
+    const generateBtn = screen.getByTestId('generic-paragraph-generate')
+    fireEvent.click(generateBtn)
+
+    expect(dualMutate).toHaveBeenCalledWith('env:1', expect.any(Object))
+
+    // 进入双段编辑态：两个输入框均已填入生成结果
+    const bgInput = screen.getByTestId('generic-paragraph-input') as HTMLTextAreaElement
+    const clInput = screen.getByTestId('generic-closing-input') as HTMLTextAreaElement
+    expect(bgInput.value).toBe('生成的考场通用背景。')
+    expect(clInput.value).toBe('生成的考场通用结尾。')
+
+    // 点击保存
+    const saveBtn = screen.getByTestId('generic-paragraph-save')
+    fireEvent.click(saveBtn)
+
+    await waitFor(() =>
+      expect(mockUpdate).toHaveBeenCalledWith('env:1', {
+        generic_background: '生成的考场通用背景。',
+        generic_closing: '生成的考场通用结尾。',
+        generic_paragraph: '生成的考场通用背景。\n\n生成的考场通用结尾。',
+      })
+    )
+    expect(toast.success).toHaveBeenCalledWith('projectEnvs.genericParagraphSaved')
   })
 })

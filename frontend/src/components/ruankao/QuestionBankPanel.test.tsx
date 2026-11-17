@@ -24,7 +24,7 @@ const {
   generateMock: vi.fn(),
   essayGenerateMock: vi.fn(),
   // 项目环境列表可变 holder（整篇生成区块数据源，逐用例配置）
-  envsData: { current: [] as Array<{ id: string; name: string }> },
+  envsData: { current: [] as Array<{ id: string; name: string; status?: string }> },
   // 模型/提示词模板（=智能体）列表可变 holder（essay 区块下拉数据源）
   modelsData: {
     current: [] as Array<{ id: string; name: string; type: string }>,
@@ -644,6 +644,33 @@ describe('QuestionBankPanel', () => {
         screen.queryByTestId('ruankao-qbank-detail-dialog'),
       ).not.toBeInTheDocument()
     })
+
+    it('D② with envs available: generates the essay directly instead of opening the create-env wizard', () => {
+      envsData.current = [
+        { id: 'env-raw', name: '原始未验证环境' },
+        { id: 'env-ok', name: '已验证环境', status: 'verified' },
+      ]
+      essayGenerateMock.mockResolvedValue('整篇初稿正文。')
+      render(<QuestionBankPanel />)
+      createViaForm({
+        title: '论分布式事务的应用',
+        domain: '分布式',
+      })
+      const id = readStored().questions[0].id
+
+      fireEvent.click(screen.getByTestId(`ruankao-qbank-detail-${id}`))
+      fireEvent.click(screen.getByTestId('ruankao-qbank-detail-action-full-generate'))
+
+      // 直通整篇生成且默认优先选「已验证」环境；不写种子不跳转新建向导
+      expect(essayGenerateMock).toHaveBeenCalledTimes(1)
+      const body = essayGenerateMock.mock.calls[0][0] as Record<string, unknown>
+      expect(body).toMatchObject({
+        env_id: 'env-ok',
+        title: '论分布式事务的应用',
+      })
+      expect(sessionStorage.getItem('ruankao.wizardSeed.v1')).toBeNull()
+      expect(pushMock).not.toHaveBeenCalled()
+    })
   })
 
   describe('question workbench', () => {
@@ -1036,7 +1063,7 @@ describe('QuestionBankPanel', () => {
       expect(
         screen.getByTestId('ruankao-qbank-workbench-stream-breakdown-stage')
           .textContent,
-      ).toBe('ruankao.questionBank.workbench.stream.stage.preparing')
+      ).toBe('common.llmStream.stage.preparing')
 
       // thinking 到达后覆盖 preparing
       await act(async () => {
@@ -1045,7 +1072,7 @@ describe('QuestionBankPanel', () => {
       expect(
         screen.getByTestId('ruankao-qbank-workbench-stream-breakdown-stage')
           .textContent,
-      ).toBe('ruankao.questionBank.workbench.stream.stage.thinking')
+      ).toBe('common.llmStream.stage.thinking')
 
       // 乱序 waiting 不回退（generating/thinking 覆盖 waiting/preparing）
       await act(async () => {
@@ -1054,7 +1081,7 @@ describe('QuestionBankPanel', () => {
       expect(
         screen.getByTestId('ruankao-qbank-workbench-stream-breakdown-stage')
           .textContent,
-      ).toBe('ruankao.questionBank.workbench.stream.stage.thinking')
+      ).toBe('common.llmStream.stage.thinking')
 
       // complete 清空阶段行：面板整体退场
       await act(async () => {
@@ -1243,7 +1270,7 @@ describe('QuestionBankPanel', () => {
 
       // 未选环境（哨兵值）：生成禁用；选完解锁
       expect(screen.getByTestId('ruankao-qbank-essay-generate')).toBeDisabled()
-      selectOption('ruankao-qbank-essay-env-select', ENV.name)
+      selectOption('ruankao-qbank-essay-env-select', new RegExp('^' + ENV.name))
       expect(screen.getByTestId('ruankao-qbank-essay-generate')).toBeEnabled()
       fireEvent.change(screen.getByTestId('ruankao-qbank-essay-note-input'), {
         target: { value: '突出高并发改造' },
@@ -1300,19 +1327,19 @@ describe('QuestionBankPanel', () => {
       )
       render(<QuestionBankPanel />)
       openLambdaDetail()
-      selectOption('ruankao-qbank-essay-env-select', ENV.name)
+      selectOption('ruankao-qbank-essay-env-select', new RegExp('^' + ENV.name))
       fireEvent.click(screen.getByTestId('ruankao-qbank-essay-generate'))
 
       // preparing 先上屏；thinking 覆盖（恒等 t mock 下按 i18n 键断言）
       expect(
         screen.getByTestId('ruankao-qbank-essay-stream-stage').textContent,
-      ).toBe('ruankao.questionBank.workbench.stream.stage.preparing')
+      ).toBe('common.llmStream.stage.preparing')
       await act(async () => {
         stageSink?.('thinking')
       })
       expect(
         screen.getByTestId('ruankao-qbank-essay-stream-stage').textContent,
-      ).toBe('ruankao.questionBank.workbench.stream.stage.thinking')
+      ).toBe('common.llmStream.stage.thinking')
     })
 
     it('E3: complete renders the draft with char count and env name, and persists the per-question cache', async () => {
@@ -1322,7 +1349,7 @@ describe('QuestionBankPanel', () => {
       essayGenerateMock.mockResolvedValue(draft)
       render(<QuestionBankPanel />)
       openLambdaDetail()
-      selectOption('ruankao-qbank-essay-env-select', ENV.name)
+      selectOption('ruankao-qbank-essay-env-select', new RegExp('^' + ENV.name))
       fireEvent.click(screen.getByTestId('ruankao-qbank-essay-generate'))
 
       await waitFor(() =>
@@ -1370,7 +1397,7 @@ describe('QuestionBankPanel', () => {
       envsData.current = [ENV]
       render(<QuestionBankPanel />)
       openLambdaDetail()
-      selectOption('ruankao-qbank-essay-env-select', ENV.name)
+      selectOption('ruankao-qbank-essay-env-select', new RegExp('^' + ENV.name))
 
       // no_env → 专属错误条文案
       essayGenerateMock.mockRejectedValueOnce(new QuestionStreamError('no_env'))
@@ -1415,7 +1442,7 @@ describe('QuestionBankPanel', () => {
       )
       render(<QuestionBankPanel />)
       openLambdaDetail()
-      selectOption('ruankao-qbank-essay-env-select', ENV.name)
+      selectOption('ruankao-qbank-essay-env-select', new RegExp('^' + ENV.name))
       fireEvent.click(screen.getByTestId('ruankao-qbank-essay-generate'))
       expect(abortSignal).toBeDefined()
 
@@ -1445,7 +1472,7 @@ describe('QuestionBankPanel', () => {
       essayGenerateMock.mockResolvedValue('第一篇整篇草稿全文。')
       render(<QuestionBankPanel />)
       openLambdaDetail()
-      selectOption('ruankao-qbank-essay-env-select', ENV.name)
+      selectOption('ruankao-qbank-essay-env-select', new RegExp('^' + ENV.name))
       fireEvent.click(screen.getByTestId('ruankao-qbank-essay-generate'))
       await waitFor(() =>
         expect(
@@ -1484,7 +1511,7 @@ describe('QuestionBankPanel', () => {
       essayGenerateMock.mockResolvedValueOnce('第一篇草稿')
       render(<QuestionBankPanel />)
       openLambdaDetail()
-      selectOption('ruankao-qbank-essay-env-select', ENV.name)
+      selectOption('ruankao-qbank-essay-env-select', new RegExp('^' + ENV.name))
       fireEvent.click(screen.getByTestId('ruankao-qbank-essay-generate'))
       await waitFor(() =>
         expect(
@@ -1547,7 +1574,7 @@ describe('QuestionBankPanel', () => {
       expect(
         screen.getByTestId('ruankao-qbank-essay-template-select'),
       ).toBeInTheDocument()
-      selectOption('ruankao-qbank-essay-env-select', ENV.name)
+      selectOption('ruankao-qbank-essay-env-select', new RegExp('^' + ENV.name))
       selectOption('ruankao-qbank-essay-model-select', 'GLM-4.7')
       selectOption('ruankao-qbank-essay-template-select', '论文写作教练')
       fireEvent.click(screen.getByTestId('ruankao-qbank-essay-generate'))
@@ -1596,7 +1623,7 @@ describe('QuestionBankPanel', () => {
           screen.getByTestId('ruankao-qbank-essay-generate'),
         ).toBeInTheDocument(),
       )
-      selectOption('ruankao-qbank-essay-env-select', ENV.name)
+      selectOption('ruankao-qbank-essay-env-select', new RegExp('^' + ENV.name))
       fireEvent.click(screen.getByTestId('ruankao-qbank-essay-generate'))
       await waitFor(() => expect(essayGenerateMock).toHaveBeenCalledTimes(2))
       const body2 = essayGenerateMock.mock.calls[1][0] as Record<string, unknown>

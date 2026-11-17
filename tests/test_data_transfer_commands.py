@@ -364,6 +364,14 @@ def _apply_scope_where(
     Handles "<field> IN $<param>" clauses for the field names the command
     actually emits (id, source, in, out); other SQL passes through untouched.
     """
+    if "(source IN $sources) OR (target_type = 'source_group')" in sql:
+        # model_essay_mark: 来源级标记跟选中来源，文件夹级标记整表带走
+        wanted = {str(v) for v in (params or {}).get("sources", [])}
+        return [
+            r
+            for r in rows
+            if str(r.get("source")) in wanted or r.get("target_type") == "source_group"
+        ]
     for field, param in (
         ("id", "notebooks"),
         ("id", "sources"),
@@ -610,7 +618,7 @@ class TestExport:
             assert "files/s1/report.pdf" in names
 
             manifest = json.loads(zf.read("manifest.json"))
-            assert manifest["format_version"] == 4
+            assert manifest["format_version"] == 5
             assert manifest["package_type"] == "full"
             assert manifest["counts"]["source"] == 1
             assert manifest["counts"]["source_embedding"] == 2
@@ -670,7 +678,6 @@ class TestExport:
 
         forbidden = [
             "credential",
-            "FROM model",
             "provider_configs",
             "model_usage",
             "chat_session",
@@ -682,6 +689,8 @@ class TestExport:
             # State writes carry a command_id field, never the command table.
             if sql.startswith("UPSERT $target SET"):
                 continue
+            # \b: model_essay_mark is a data table, not the model config table
+            assert not re.search(r"FROM model\b", sql), sql[:120]
             for word in forbidden:
                 assert word not in sql, (
                     f"sensitive table {word!r} in query: {sql[:120]}"
@@ -1545,7 +1554,7 @@ class TestModelExport:
                 "manifest.json",
             ]
             manifest = json.loads(zf.read("manifest.json"))
-            assert manifest["format_version"] == 4
+            assert manifest["format_version"] == 5
             assert manifest["package_type"] == "models"
             assert manifest["counts"] == {
                 "credential": 1,
@@ -2078,7 +2087,7 @@ class TestProjectEnvExport:
 
         with zipfile.ZipFile(output.package_path) as zf:
             manifest = json.loads(zf.read("manifest.json"))
-            assert manifest["format_version"] == 4
+            assert manifest["format_version"] == 5
             assert manifest["counts"]["project_env"] == 1
             assert manifest["counts"]["project_env_verification"] == 1
 
@@ -2325,6 +2334,121 @@ class TestProjectEnvImport:
                 dtc._validate_package(zf)
 
 
+class TestProjectEnvCreationTransfer:
+    """创造模式字段（tech_cards / creation_draft / prd_*，迁移 43/44 配套）。"""
+
+    @staticmethod
+    def _creation_env_row(status: str = "verified") -> Dict[str, Any]:
+        row = TestProjectEnvImport._packaged_env(status)
+        row["tech_cards"] = {
+            "items": [
+                {
+                    "name": "Redis",
+                    "version": "7.0",
+                    "kind": "cache",
+                    "description": "缓存。",
+                    "selected": True,
+                    "round": 0,
+                }
+            ],
+            "generated_at": "2026-10-01T00:00:00+00:00",
+        }
+        row["creation_draft"] = {
+            "boxes": {"background": {"text": "背景。", "confirmed_at": "t1"}},
+            "my_role": "架构师",
+            "input_source": {"kind": "keywords"},
+            "regen_rounds": 1,
+        }
+        row["prd_content"] = "PRD 原文内容。"
+        row["prd_filename"] = "prd.docx"
+        return row
+
+    @pytest.mark.asyncio
+    async def test_export_includes_creation_fields(self, tmp_path):
+        tables = _default_rows()
+        tables["project_env"] = [
+            {
+                **self._creation_env_row(),
+                "id": ENV_ID,
+                "created": datetime(2026, 9, 1, tzinfo=timezone.utc),
+                "updated": datetime(2026, 9, 2, tzinfo=timezone.utc),
+            }
+        ]
+        recorder = TransferRecorder(tables=tables)
+
+        output = await _run_export(recorder, str(tmp_path / "exports"), str(tmp_path))
+
+        assert output.success is True
+        with zipfile.ZipFile(output.package_path) as zf:
+            env_row = json.loads(
+                zf.read("data/project_env.ndjson").decode().splitlines()[0]
+            )
+        assert env_row["tech_cards"] == self._creation_env_row()["tech_cards"]
+        assert env_row["creation_draft"] == self._creation_env_row()["creation_draft"]
+        assert env_row["prd_content"] == "PRD 原文内容。"
+        assert env_row["prd_filename"] == "prd.docx"
+
+    @pytest.mark.asyncio
+    async def test_import_round_trips_creation_fields_field_by_field(self, tmp_path):
+        package = tmp_path / "pkg.zip"
+        row = self._creation_env_row()
+        _build_package(package, {"project_env": [row]}, {}, format_version=3)
+        recorder = TransferRecorder(models=["model:m1"])
+
+        output = await _run_import(recorder, str(tmp_path), package)
+
+        assert output.success is True
+        assert output.imported["project_env"] == 1
+        params = _params_of(recorder, f"CREATE {ENV_ID} SET")
+        assert params["p0_tech_cards"] == row["tech_cards"]
+        assert params["p0_creation_draft"] == row["creation_draft"]
+        assert params["p0_prd_content"] == "PRD 原文内容。"
+        assert params["p0_prd_filename"] == "prd.docx"
+
+    @pytest.mark.asyncio
+    async def test_import_creation_pending_keeps_status_for_resumption(self, tmp_path):
+        """creation_pending 不转 failed：creation_draft 随包迁移，可断点续作。"""
+        package = tmp_path / "pkg.zip"
+        _build_package(
+            package,
+            {"project_env": [self._creation_env_row("creation_pending")]},
+            {},
+            format_version=3,
+        )
+        recorder = TransferRecorder(models=["model:m1"])
+
+        output = await _run_import(recorder, str(tmp_path), package)
+
+        assert output.success is True
+        params = _params_of(recorder, f"CREATE {ENV_ID} SET")
+        assert params["p0_status"] == "creation_pending"
+        assert params["p0_creation_draft"]["regen_rounds"] == 1
+        # 未收口的素材流没有失败进度可写
+        assert not any(k.startswith("p0_verification_progress") for k in params)
+
+    @pytest.mark.asyncio
+    async def test_import_legacy_row_without_creation_fields(self, tmp_path):
+        """旧包（迁移 43/44 前导出，无新字段）照常导入。"""
+        package = tmp_path / "pkg.zip"
+        _build_package(
+            package,
+            {"project_env": [TestProjectEnvImport._packaged_env()]},
+            {},
+            format_version=3,
+        )
+        recorder = TransferRecorder(models=["model:m1"])
+
+        output = await _run_import(recorder, str(tmp_path), package)
+
+        assert output.success is True
+        assert output.imported["project_env"] == 1
+        assert output.warnings == []
+        params = _params_of(recorder, f"CREATE {ENV_ID} SET")
+        assert not any(
+            k.startswith(("p0_tech_cards", "p0_creation_draft")) for k in params
+        )
+
+
 # --- agent transfer (format v4) ---
 
 AGENT_ID = "agent:ag1"
@@ -2396,7 +2520,7 @@ class TestAgentExport:
 
         with zipfile.ZipFile(output.package_path) as zf:
             manifest = json.loads(zf.read("manifest.json"))
-            assert manifest["format_version"] == 4
+            assert manifest["format_version"] == 5
             assert manifest["counts"]["agent"] == 2
 
             rows = [
@@ -2605,3 +2729,240 @@ class TestAgentImport:
         # None optionals never reach the CREATE (SCHEMAFULL rejects NONE).
         for field in ("description", "model", "temperature", "max_tokens"):
             assert ag2(field) is None
+
+
+# --- essay marks & structure transfer (format v5, ADR-017/021) ---
+
+ESSAY_MARK_SOURCE_ID = "model_essay_mark:ms1"
+ESSAY_MARK_GROUP_ID = "model_essay_mark:mg1"
+STRUCTURE_ID = "ruankao_essay_structure:st1"
+
+
+def _essay_tables_rows() -> Dict[str, List[Dict[str, Any]]]:
+    return {
+        "model_essay_mark": [
+            {
+                "id": ESSAY_MARK_SOURCE_ID,
+                "target_type": "source",
+                "source": SOURCE_ID,
+                "source_group": None,
+                "created": "2026-10-01T00:00:00+00:00",
+                "updated": "2026-10-01T00:00:00+00:00",
+            },
+            {
+                "id": ESSAY_MARK_GROUP_ID,
+                "target_type": "source_group",
+                "source": None,
+                "source_group": GROUP_ID,
+                "created": "2026-10-01T00:00:00+00:00",
+                "updated": "2026-10-01T00:00:00+00:00",
+            },
+        ],
+        "ruankao_essay_structure": [
+            {
+                "id": STRUCTURE_ID,
+                "source": SOURCE_ID,
+                "sections": [
+                    {
+                        "type": "abstract",
+                        "start_offset": 0,
+                        "end_offset": 243,
+                        "char_count": 243,
+                        "confidence": 1.0,
+                    }
+                ],
+                "confidence": 0.86,
+                "created": "2026-10-01T00:00:00+00:00",
+                "updated": "2026-10-01T00:00:00+00:00",
+            }
+        ],
+    }
+
+
+def _read_ndjson(package_path, table: str) -> List[Dict[str, Any]]:
+    with zipfile.ZipFile(package_path) as zf:
+        raw = zf.read(f"data/{table}.ndjson").decode("utf-8")
+    return [json.loads(line) for line in raw.splitlines() if line]
+
+
+class TestEssayTablesExport:
+    @pytest.mark.asyncio
+    async def test_full_export_counts_and_whitelist(self, tmp_path):
+        uploads = tmp_path / "uploads"
+        uploads.mkdir()
+        (uploads / "report.pdf").write_bytes(b"essay pdf")
+
+        tables = _default_rows()
+        tables["source"] = [_source_row(file_path=str(uploads / "report.pdf"))]
+        tables.update(_essay_tables_rows())
+        recorder = TransferRecorder(tables=tables)
+
+        output = await _run_export(recorder, str(tmp_path / "exports"), str(uploads))
+        assert output.success is True
+
+        with zipfile.ZipFile(output.package_path) as zf:
+            manifest = json.loads(zf.read("manifest.json"))
+        assert manifest["format_version"] == 5
+        assert manifest["counts"]["model_essay_mark"] == 2
+        assert manifest["counts"]["ruankao_essay_structure"] == 1
+
+        marks = _read_ndjson(output.package_path, "model_essay_mark")
+        assert len(marks) == 2
+        assert set(marks[0]) == {
+            "id",
+            "target_type",
+            "source",
+            "source_group",
+            "created",
+            "updated",
+        }
+        structures = _read_ndjson(output.package_path, "ruankao_essay_structure")
+        assert structures[0]["sections"][0]["type"] == "abstract"
+        assert structures[0]["confidence"] == 0.86
+
+    @pytest.mark.asyncio
+    async def test_round_trip_restores_rows_and_record_links(self, tmp_path):
+        uploads = tmp_path / "uploads"
+        uploads.mkdir()
+        (uploads / "report.pdf").write_bytes(b"round trip pdf")
+
+        tables = _default_rows()
+        tables["source"] = [_source_row(file_path=str(uploads / "report.pdf"))]
+        tables.update(_essay_tables_rows())
+        export_recorder = TransferRecorder(tables=tables)
+        output = await _run_export(
+            export_recorder, str(tmp_path / "exports"), str(uploads)
+        )
+        assert output.success is True
+
+        import_recorder = TransferRecorder(models=["model:m1"])
+        result = await _run_import(
+            import_recorder, str(tmp_path / "uploads2"), output.package_path
+        )
+        assert result.success is True
+        assert result.imported["model_essay_mark"] == 2
+        assert result.imported["ruankao_essay_structure"] == 1
+        assert result.warnings == []
+
+        # 批量 CREATE：一个 repo_query 调用拼接多条语句（WRITE_BATCH）
+        mark_writes = [
+            (sql, p or {})
+            for sql, p in import_recorder.writes
+            if "CREATE model_essay_mark" in sql
+        ]
+        assert sum(sql.count("CREATE model_essay_mark") for sql, _ in mark_writes) == 2
+        mark_params: Dict[str, Any] = {}
+        for _, params in mark_writes:
+            mark_params.update(params)
+        record_refs = [
+            v
+            for k, v in mark_params.items()
+            if k.startswith("p") and isinstance(v, RecordID)
+        ]
+        assert {str(v) for v in record_refs} == {SOURCE_ID, GROUP_ID}, (
+            "essay mark refs must import as record links"
+        )
+        structure_create = [
+            p or {}
+            for sql, p in import_recorder.writes
+            if "CREATE ruankao_essay_structure" in sql
+        ][0]
+        structure_refs = [
+            v for k, v in structure_create.items() if isinstance(v, RecordID)
+        ]
+        assert {str(v) for v in structure_refs} == {SOURCE_ID}
+
+    @pytest.mark.asyncio
+    async def test_notebook_scope_carries_selected_and_group_marks(self, tmp_path):
+        uploads = tmp_path / "uploads"
+        uploads.mkdir()
+        (uploads / "report.pdf").write_bytes(b"topic pdf")
+
+        tables = _default_rows()
+        tables["source"] = [_source_row(file_path=str(uploads / "report.pdf"))]
+        # 另一个未选中笔记本的来源：其来源级标记不应进包
+        tables["notebook"].append(
+            {"id": "notebook:n2", "name": "Other", "description": "", "archived": False}
+        )
+        tables["source"].append(_source_row() | {"id": "source:s2"})
+        tables["reference"].append({"in": "source:s2", "out": "notebook:n2"})
+        tables.update(_essay_tables_rows())
+        tables["model_essay_mark"].append(
+            {
+                "id": "model_essay_mark:other",
+                "target_type": "source",
+                "source": "source:s2",
+                "source_group": None,
+                "created": "2026-10-01T00:00:00+00:00",
+                "updated": "2026-10-01T00:00:00+00:00",
+            }
+        )
+        tables["ruankao_essay_structure"].append(
+            {
+                "id": "ruankao_essay_structure:other",
+                "source": "source:s2",
+                "sections": [],
+                "confidence": 0.5,
+                "created": "2026-10-01T00:00:00+00:00",
+                "updated": "2026-10-01T00:00:00+00:00",
+            }
+        )
+        recorder = TransferRecorder(tables=tables)
+        output = await _run_export(
+            recorder,
+            str(tmp_path / "exports"),
+            str(uploads),
+            scope="notebooks",
+            notebook_ids=[NOTEBOOK_ID],
+        )
+        assert output.success is True
+
+        with zipfile.ZipFile(output.package_path) as zf:
+            manifest = json.loads(zf.read("manifest.json"))
+        # 选中来源的标记 + 文件夹级标记；未选中来源的标记被过滤
+        assert manifest["counts"]["model_essay_mark"] == 2
+        assert manifest["counts"]["ruankao_essay_structure"] == 1
+        mark_ids = {
+            r["id"] for r in _read_ndjson(output.package_path, "model_essay_mark")
+        }
+        assert mark_ids == {ESSAY_MARK_SOURCE_ID, ESSAY_MARK_GROUP_ID}
+
+        import_recorder = TransferRecorder(models=["model:m1"])
+        result = await _run_import(
+            import_recorder, str(tmp_path / "uploads2"), output.package_path
+        )
+        assert result.success is True
+        assert result.imported["model_essay_mark"] == 2
+        assert result.imported["ruankao_essay_structure"] == 1
+
+
+class TestEssayTablesValidation:
+    @pytest.mark.asyncio
+    async def test_v4_package_without_new_members_imports(self, tmp_path):
+        uploads = tmp_path / "uploads"
+        uploads.mkdir()
+        package = tmp_path / "v4.zip"
+        _build_package(package, _package_rows(), {}, format_version=4)
+
+        recorder = TransferRecorder(models=["model:m1"])
+        result = await _run_import(recorder, str(uploads), package)
+        assert result.success is True
+        assert result.imported["source"] == 1
+        assert "model_essay_mark" not in result.imported
+
+    def test_v4_package_with_new_members_rejected(self, tmp_path):
+        package = tmp_path / "v4_with_marks.zip"
+        _build_package(
+            package,
+            _package_rows()
+            | {"model_essay_mark": _essay_tables_rows()["model_essay_mark"]},
+            {},
+            format_version=4,
+        )
+        with zipfile.ZipFile(package) as zf:
+            with pytest.raises(ValueError, match="format_version 5"):
+                dtc._validate_package(zf)
+
+    def test_v5_manifest_version_accepted_in_supported_list(self):
+        assert dtc.FORMAT_VERSION == 5
+        assert 5 in dtc.SUPPORTED_FORMAT_VERSIONS

@@ -1,23 +1,30 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import * as envStructure from '@/lib/utils/env-structure'
 import { EnvDetailDialog } from './EnvDetailDialog'
 import type { ProjectEnv } from '@/lib/types/api'
 import {
   useProjectEnv,
   useProjectEnvVerification,
   useGenerateGenericParagraph,
+  useGenerateGenericDual,
 } from '@/lib/hooks/use-project-envs'
 import { projectEnvsApi } from '@/lib/api/project-envs'
 
 // useTranslation is mocked globally in setup.ts (t returns the key string)
 
 const mockReverify = vi.fn()
+const mockRegenerateFromPrd = vi.fn()
+const mockRegenerateTuning = vi.fn()
 
 vi.mock('@/lib/hooks/use-project-envs', () => ({
   useProjectEnvVerification: vi.fn(),
   useProjectEnv: vi.fn(),
   useGenerateGenericParagraph: vi.fn(),
+  useGenerateGenericDual: vi.fn(),
   useReverifyProjectEnv: () => ({ mutate: mockReverify, isPending: false }),
+  useRegenerateFromPrd: () => ({ mutate: mockRegenerateFromPrd, isPending: false }),
+  useRegenerateTuning: () => ({ mutate: mockRegenerateTuning, isPending: false }),
 }))
 
 vi.mock('@/lib/api/project-envs', () => ({
@@ -37,6 +44,7 @@ vi.mock('@tanstack/react-query', () => ({
 const mockVerification = vi.mocked(useProjectEnvVerification)
 const mockEnv = vi.mocked(useProjectEnv)
 const mockGenerate = vi.mocked(useGenerateGenericParagraph)
+const mockGenerateDual = vi.mocked(useGenerateGenericDual)
 const mockUpdate = vi.mocked(projectEnvsApi.update)
 const mockAutoGenerate = vi.mocked(projectEnvsApi.generateGenericParagraph)
 
@@ -101,6 +109,9 @@ describe('EnvDetailDialog', () => {
     mockGenerate.mockReturnValue(
       mutationStub() as unknown as ReturnType<typeof useGenerateGenericParagraph>
     )
+    mockGenerateDual.mockReturnValue(
+      mutationStub() as unknown as ReturnType<typeof useGenerateGenericDual>
+    )
     mockVerification.mockReturnValue({
       data: { status: 'verified', summary: {}, degraded: {}, points: [] },
       isLoading: false,
@@ -148,6 +159,55 @@ describe('EnvDetailDialog', () => {
     rerender(<EnvDetailDialog env={blank} open onOpenChange={vi.fn()} />)
     expect(screen.queryByTestId('env-detail-sections')).not.toBeInTheDocument()
     expect(screen.getByText('projectEnvs.detailEmpty')).toBeInTheDocument()
+  })
+
+  it('creation_pending 建行留空：详情给出素材流引导区块而非通用空态（残留 my_role 不影响判定）', () => {
+    const creating = {
+      ...baseEnv,
+      source_type: 'real',
+      status: 'creation_pending',
+      background: '',
+      tech_background: '',
+      tuning_process: '',
+      problems_solutions: '',
+      my_role: '系统架构师',
+      draft_content: null,
+    } as unknown as ProjectEnv
+    render(<EnvDetailDialog env={creating} open onOpenChange={vi.fn()} />)
+    expect(screen.getByTestId('env-detail-creation-banner')).toHaveTextContent(
+      'projectEnvs.creationResumeTitle'
+    )
+    expect(screen.queryByText('projectEnvs.detailEmpty')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('env-detail-empty')).not.toBeInTheDocument()
+  })
+
+  it('creation_pending 存量行主字段有旧稿：引导区块仍置顶显示并支持一键续作', () => {
+    const resume = vi.fn()
+    const legacy = {
+      ...baseEnv,
+      source_type: 'real',
+      status: 'creation_pending',
+      background: '旧版项目背景初稿。',
+      tech_background: '旧版技术背景初稿。',
+      creation_draft: {
+        boxes: {
+          background: { text: '已确认背景', confirmed_at: '2026-10-22T00:00:00Z' },
+        },
+        my_role: '',
+        regen_rounds: 0,
+      },
+    } as unknown as ProjectEnv
+    render(
+      <EnvDetailDialog env={legacy} open onOpenChange={vi.fn()} onResumeCreation={resume} />
+    )
+    // 引导区块置顶（含已确认计数），旧稿字段降级在其后展示
+    const banner = screen.getByTestId('env-detail-creation-banner')
+    expect(banner).toHaveTextContent('projectEnvs.creationResumeTitle')
+    expect(screen.getByText('projectEnvs.creationResumeDesc')).toBeInTheDocument()
+    // 旧主字段仍在（降级参考），不遮不删
+    expect(screen.getByTestId('env-detail-sections').textContent).toContain('旧版项目背景初稿')
+    fireEvent.click(screen.getByTestId('env-detail-creation-resume'))
+    expect(resume).toHaveBeenCalledWith(baseEnv.id)
   })
 
   it('offers a stop button while a verification run is pending', () => {
@@ -219,15 +279,18 @@ describe('EnvDetailDialog', () => {
   })
 
   it('fills the edit box with an AI-generated paragraph without saving it', async () => {
-    const generateMutate = vi.fn((_envId: string, opts?: { onSuccess?: (d: { paragraph: string }) => void }) => {
-      opts?.onSuccess?.({ paragraph: 'AI 生成的通用段落，规模____。' })
+    const generateMutate = vi.fn((_envId: string, opts?: { onSuccess?: (d: { generic_background: string; generic_closing: string }) => void }) => {
+      opts?.onSuccess?.({
+        generic_background: 'AI 生成的通用背景，规模____。',
+        generic_closing: 'AI 生成的通用结尾，反思____。',
+      })
     })
-    mockGenerate.mockReturnValue(
+    mockGenerateDual.mockReturnValue(
       {
         mutate: generateMutate,
         isPending: false,
         reset: vi.fn(),
-      } as unknown as ReturnType<typeof useGenerateGenericParagraph>
+      } as unknown as ReturnType<typeof useGenerateGenericDual>
     )
     render(<EnvDetailDialog env={baseEnv} open onOpenChange={vi.fn()} />)
 
@@ -239,7 +302,7 @@ describe('EnvDetailDialog', () => {
     fireEvent.click(screen.getByTestId('generic-paragraph-generate'))
 
     const input = screen.getByTestId('generic-paragraph-input') as HTMLTextAreaElement
-    expect(input.value).toBe('AI 生成的通用段落，规模____。')
+    expect(input.value).toBe('AI 生成的通用背景，规模____。')
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
@@ -362,5 +425,132 @@ describe('EnvDetailDialog', () => {
     render(<EnvDetailDialog env={pendingEnv} open onOpenChange={vi.fn()} />)
 
     expect(screen.queryByTestId('env-detail-reverify-button')).not.toBeInTheDocument()
+  })
+
+  it('renders disabled regenerate from prd button with tooltip title when prd_content is absent or empty', () => {
+    render(<EnvDetailDialog env={baseEnv} open onOpenChange={vi.fn()} />)
+    const prdButton = screen.getByTestId('env-detail-regenerate-from-prd-button')
+    expect(prdButton).toBeInTheDocument()
+    expect(prdButton).toBeDisabled()
+    expect(prdButton.parentElement).toHaveAttribute('title', 'projectEnvs.regenerateFromPrdNoPrd')
+  })
+
+  it('renders regenerate from prd button when prd_content is present and not pending', () => {
+    const envWithPrd = { ...baseEnv, prd_content: '原始 PRD 需求文档' } as unknown as ProjectEnv
+    render(<EnvDetailDialog env={envWithPrd} open onOpenChange={vi.fn()} />)
+
+    const prdButton = screen.getByTestId('env-detail-regenerate-from-prd-button')
+    expect(prdButton).toBeInTheDocument()
+    expect(prdButton).not.toBeDisabled()
+    expect(prdButton.textContent).toContain('projectEnvs.regenerateFromPrd')
+
+    // It should be situated in the footer next to reverify button
+    const reverifyButton = screen.getByTestId('env-detail-reverify-button')
+    expect(reverifyButton).toBeInTheDocument()
+  })
+
+  it('disables regenerate from prd button when environment is pending even if prd_content is present', () => {
+    const pendingPrdEnv = {
+      ...baseEnv,
+      status: 'pending',
+      prd_content: '原始 PRD 需求文档',
+    } as unknown as ProjectEnv
+    render(<EnvDetailDialog env={pendingPrdEnv} open onOpenChange={vi.fn()} />)
+
+    const prdButton = screen.getByTestId('env-detail-regenerate-from-prd-button')
+    expect(prdButton).toBeInTheDocument()
+    expect(prdButton).toBeDisabled()
+  })
+
+  it('opens confirm dialog and triggers regenerate mutation on confirmation', () => {
+    mockRegenerateFromPrd.mockClear()
+    const envWithPrd = { ...baseEnv, prd_content: '原始 PRD 需求文档' } as unknown as ProjectEnv
+    render(<EnvDetailDialog env={envWithPrd} open onOpenChange={vi.fn()} />)
+
+    const prdButton = screen.getByTestId('env-detail-regenerate-from-prd-button')
+    fireEvent.click(prdButton)
+
+    // ConfirmDialog opens
+    expect(screen.getByText('projectEnvs.regenerateFromPrdTitle')).toBeInTheDocument()
+    expect(screen.getByText('projectEnvs.regenerateFromPrdDesc')).toBeInTheDocument()
+
+    // Click confirm action
+    const confirmButton = screen.getByText('common.confirm')
+    fireEvent.click(confirmButton)
+
+    expect(mockRegenerateFromPrd).toHaveBeenCalledWith(envWithPrd.id, expect.any(Object))
+  })
+
+  it('disables tuning rewrite button when tuning_process is empty', () => {
+    render(<EnvDetailDialog env={baseEnv} open onOpenChange={vi.fn()} />)
+
+    const button = screen.getByTestId('env-detail-regenerate-tuning-button')
+    expect(button).toBeInTheDocument()
+    expect(button).toBeDisabled()
+  })
+
+  it('opens confirm dialog and triggers tuning rewrite mutation on confirmation', () => {
+    mockRegenerateTuning.mockClear()
+    const envWithTuning = {
+      ...baseEnv,
+      tuning_process: '我们持续观察线上指标并逐步调整参数，整体平稳。',
+    } as unknown as ProjectEnv
+    render(<EnvDetailDialog env={envWithTuning} open onOpenChange={vi.fn()} />)
+
+    const button = screen.getByTestId('env-detail-regenerate-tuning-button')
+    expect(button).not.toBeDisabled()
+    fireEvent.click(button)
+
+    expect(screen.getByText('projectEnvs.regenerateTuningTitle')).toBeInTheDocument()
+    expect(screen.getByText('projectEnvs.regenerateTuningDesc')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('common.confirm'))
+    expect(mockRegenerateTuning).toHaveBeenCalledWith(envWithTuning.id, expect.any(Object))
+  })
+
+  it('renders tech_cards items directly without calling extractTechs', () => {
+    const extractSpy = vi.spyOn(envStructure, 'extractTechs')
+    const envWithCards = {
+      ...baseEnv,
+      tech_cards: {
+        items: [
+          { name: 'Redis', version: '7.2', kind: 'cache', description: '缓存服务', selected: true, round: 0 },
+          { name: 'Kafka', version: '3.6', kind: 'framework', description: '消息队列', selected: true, round: 0 },
+        ],
+        generated_at: '2026-10-01T00:00:00Z',
+      },
+    } as unknown as ProjectEnv
+
+    render(<EnvDetailDialog env={envWithCards} open onOpenChange={vi.fn()} />)
+
+    const tech = screen.getByTestId('env-detail-tech')
+    expect(tech.textContent).toContain('Redis')
+    expect(tech.textContent).toContain('7.2')
+    expect(tech.textContent).toContain('Kafka')
+    expect(extractSpy).not.toHaveBeenCalled()
+    extractSpy.mockRestore()
+  })
+
+  it('keeps the extractTechs fallback when tech_cards is absent or empty', () => {
+    const extractSpy = vi.spyOn(envStructure, 'extractTechs')
+
+    // tech_cards 缺省：现状回退（正文抽取）
+    render(<EnvDetailDialog env={baseEnv} open onOpenChange={vi.fn()} />)
+    expect(extractSpy).toHaveBeenCalled()
+    extractSpy.mockRestore()
+  })
+
+  it('shows the creation_pending status pill and hides the verification actions', () => {
+    render(
+      <EnvDetailDialog
+        env={{ ...baseEnv, status: 'creation_pending' } as unknown as ProjectEnv}
+        open
+        onOpenChange={vi.fn()}
+      />
+    )
+
+    expect(screen.getByText('projectEnvs.statusCreationPending')).toBeInTheDocument()
+    expect(screen.queryByTestId('env-detail-reverify-button')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('env-detail-regenerate-tuning-button')).not.toBeInTheDocument()
   })
 })

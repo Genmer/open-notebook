@@ -12,7 +12,7 @@ import { LoadingSpinner } from '@/components/common/LoadingSpinner'
 import { EmptyState } from '@/components/common/EmptyState'
 import { AppShell } from '@/components/layout/AppShell'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
-import { FileText, Trash2, ArrowDown, ArrowUp, ArrowUpDown, Plus } from 'lucide-react'
+import { FileText, Trash2, ArrowDown, ArrowUp, ArrowUpDown, Plus, NotebookPen } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -78,6 +78,8 @@ export default function SourcesPage() {
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [sortBy, setSortBy] = useState<SourceSortField>('updated')
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
+  // 只看未归属（游离来源：没挂到任何笔记本）；切视图/分组自动复位
+  const [unattachedOnly, setUnattachedOnly] = useState(false)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [bulkDialog, setBulkDialog] = useState<BulkDialogKind>(null)
   const [renameDialog, setRenameDialog] = useState<{ open: boolean; source: SourceListResponse | null }>({
@@ -161,8 +163,9 @@ export default function SourcesPage() {
 
   const fetchSources = useCallback(async (reset = false) => {
     try {
-      // 文件管理器范式：分组视图根层只看文件夹网格，不拉文件列表（计数来自分组接口）
-      if (!isFileTypeView && selectedGroup === 'all') {
+      // 文件管理器范式：分组视图根层只看文件夹网格，不拉文件列表（计数来自分组接口）；
+      // 「只看未归属」开启时例外——直接拉全库游离列表，跳过文件夹网格
+      if (!isFileTypeView && selectedGroup === 'all' && !unattachedOnly) {
         setLoading(false)
         setLoadingMore(false)
         hasMoreRef.current = true
@@ -203,6 +206,7 @@ export default function SourcesPage() {
         if (selectedGroup === 'ungrouped') params.ungrouped = true
         else if (selectedGroup !== 'all') params.group_id = selectedGroup
       }
+      if (unattachedOnly) params.unattached = true
 
       const data = await sourcesApi.list(params)
 
@@ -226,18 +230,23 @@ export default function SourcesPage() {
       loadingMoreRef.current = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sortBy, sortOrder, failedToLoadMessage, isFileTypeView, activeViewId, selectedGroup, hasHydrated])
+  }, [sortBy, sortOrder, failedToLoadMessage, isFileTypeView, activeViewId, selectedGroup, unattachedOnly, hasHydrated])
 
   // Initial load and when sort / grouping changes
   useEffect(() => {
     if (!hasHydrated) return
     fetchSources(true)
-  }, [hasHydrated, sortBy, sortOrder, activeViewId, selectedGroup, fetchSources])
+  }, [hasHydrated, sortBy, sortOrder, activeViewId, selectedGroup, unattachedOnly, fetchSources])
 
   // Selection is per listing; drop it when the visible set changes
   useEffect(() => {
     setSelectedIds(new Set())
-  }, [activeViewId, selectedGroup, sortBy, sortOrder])
+  }, [activeViewId, selectedGroup, sortBy, sortOrder, unattachedOnly])
+
+  // 未归属是跨视图的全库视角：切视图/分组即复位（回到正常浏览态）
+  useEffect(() => {
+    setUnattachedOnly(false)
+  }, [activeViewId, selectedGroup])
 
   useEffect(() => {
     // Focus the table when component mounts or sources change
@@ -901,16 +910,28 @@ export default function SourcesPage() {
           />
 
           <div className="flex flex-1 min-h-0 flex-col gap-2">
-            <SourceBreadcrumb
-              viewName={breadcrumbViewName}
-              chain={ancestorChain}
-              currentLabel={breadcrumbCurrentLabel}
-              onNavigate={handleBreadcrumbNavigate}
-              isFileTypeView={isFileTypeView}
-              bucketLabel={bucketLabel}
-            />
-            {/* 分组视图根层 = 文件夹网格（文件管理器范式），点入文件夹后才看文件表格 */}
-            {!isFileTypeView && selectedGroup === 'all' ? (
+            <div className="flex items-center justify-between gap-2">
+              <SourceBreadcrumb
+                viewName={breadcrumbViewName}
+                chain={ancestorChain}
+                currentLabel={breadcrumbCurrentLabel}
+                onNavigate={handleBreadcrumbNavigate}
+                isFileTypeView={isFileTypeView}
+                bucketLabel={bucketLabel}
+              />
+              <Button
+                variant={unattachedOnly ? 'default' : 'outline'}
+                size="sm"
+                className="shrink-0"
+                data-testid="sources-unattached-toggle"
+                onClick={() => setUnattachedOnly((v) => !v)}
+              >
+                {t('sources.unattachedToggle')}
+              </Button>
+            </div>
+            {/* 分组视图根层 = 文件夹网格（文件管理器范式），点入文件夹后才看文件表格；
+                「只看未归属」开启时直接给表格（游离列表跨视图，不进文件夹范式） */}
+            {!isFileTypeView && selectedGroup === 'all' && !unattachedOnly ? (
               <div
                 className="flex-1 min-h-0 overflow-auto rounded-md border p-4"
                 data-testid="sources-folder-grid-area"
@@ -1056,8 +1077,22 @@ export default function SourcesPage() {
                     </td>
                     <td className="h-12 px-4">
                       <div className="flex flex-col overflow-hidden">
-                        <span className="font-medium truncate">
-                          {source.title || t('sources.untitledSource')}
+                        <span className="font-medium truncate flex items-center gap-1.5">
+                          <span className="truncate">{source.title || t('sources.untitledSource')}</span>
+                          {source.is_essay && (
+                            <button
+                              type="button"
+                              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-gold-tint px-2 py-0.5 text-xs font-medium text-gold transition-colors hover:bg-gold-tint/80 cursor-pointer"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                router.push(`/ruankao?tab=essay&read=${encodeURIComponent(source.id)}`)
+                              }}
+                              data-testid={`source-open-essay-${source.id}`}
+                            >
+                              <NotebookPen className="h-3 w-3" />
+                              {t('sources.openEssayWorkbench')}
+                            </button>
+                          )}
                         </span>
                         {source.asset?.url && (
                           <span className="text-xs text-muted-foreground truncate">

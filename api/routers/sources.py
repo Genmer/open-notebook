@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Literal, Optional
+from urllib.parse import quote
 
 from content_core import check_file_support
 from fastapi import (
@@ -49,6 +50,10 @@ from open_notebook.domain.notebook import (
     SourceEmbedding,
     _fail_stale_command,
     _is_stale_running,
+)
+from open_notebook.domain.ruankao_essay_structure import (
+    PREFILTER_LEN_WINDOW,
+    is_ruankao_essay,
 )
 from open_notebook.domain.transformation import Transformation
 from open_notebook.exceptions import (
@@ -510,6 +515,7 @@ def parse_source_form_data(
     notebooks: Optional[str] = Form(None),  # JSON string of notebook IDs
     url: Optional[str] = Form(None),
     content: Optional[str] = Form(None),
+    text_format: Optional[str] = Form(None),  # txt/md; validated by SourceCreate
     title: Optional[str] = Form(None),
     transformations: Optional[str] = Form(None),  # JSON string of transformation IDs
     embed: str = Form("false"),  # Accept as string, convert to bool
@@ -557,6 +563,7 @@ def parse_source_form_data(
             notebooks=notebooks_list,
             url=url,
             content=content,
+            text_format=text_format,
             title=title,
             file_path=None,  # Will be set later if file is uploaded
             transformations=transformations_list,
@@ -591,6 +598,9 @@ async def get_sources(
     group_id: Optional[str] = Query(None, description="Only sources in this group"),
     ungrouped: bool = Query(
         False, description="Only sources not in any group of the view"
+    ),
+    unattached: bool = Query(
+        False, description="Only sources not linked to any notebook"
     ),
     source_type: Optional[Literal["file", "link", "text"]] = Query(
         None, description="Filter by source type"
@@ -632,6 +642,11 @@ async def get_sources(
                 status_code=400,
                 detail="group_id and ungrouped=true are mutually exclusive",
             )
+        if notebook_id and unattached:
+            raise HTTPException(
+                status_code=400,
+                detail="notebook_id and unattached=true are mutually exclusive",
+            )
 
         # Build ORDER BY clause
         order_clause = (
@@ -666,6 +681,11 @@ async def get_sources(
                 "(SELECT VALUE id FROM source_group WHERE source_view = $view_id))"
             )
             params["view_id"] = ensure_record_id(scoped_view_id)
+        if unattached:
+            # 游离来源：不在任何来源→笔记本的引用边里（口径与体检核实一致）
+            where_clauses.append(
+                "id NOT IN (SELECT VALUE in FROM reference WHERE out != NONE)"
+            )
         if source_type:
             where_clauses.append(f"({SOURCE_TYPE_EXPRESSION}) = $source_type")
             params["source_type"] = source_type
@@ -699,6 +719,9 @@ async def get_sources(
             FETCH command
         """
         result = await repo_query(query, params)
+
+        # 列表页 is_essay：SQL 先按超集长度带筛候选，候选行再跑内存规则
+        essay_flags = await _detect_essay_flags([str(row["id"]) for row in result])
 
         # Convert result to response model
         # Command data is already fetched via FETCH command clause
@@ -753,6 +776,7 @@ async def get_sources(
                     status=status,
                     processing_info=processing_info,
                     embedding_status=row.get("embedding_status"),
+                    is_essay=row["id"] in essay_flags,
                 )
             )
 
@@ -764,6 +788,34 @@ async def get_sources(
     except Exception as e:
         logger.error(f"Error fetching sources: {str(e)}")
         raise HTTPException(status_code=500, detail="Error fetching sources")
+
+
+async def _detect_essay_flags(source_ids: List[str]) -> set:
+    """Per-source is_essay for the list view (soft failure -> empty set)."""
+    if not source_ids:
+        return set()
+    lo, hi = PREFILTER_LEN_WINDOW
+    try:
+        # SurrealQL 无 BETWEEN 运算符，用 >=/<= 等价表达
+        rows = await repo_query(
+            "SELECT id, full_text FROM source WHERE id IN $ids "
+            "AND full_text != NONE "
+            "AND string::len(full_text) >= $lo AND string::len(full_text) <= $hi",
+            {
+                "ids": [ensure_record_id(sid) for sid in source_ids],
+                "lo": lo,
+                "hi": hi,
+            },
+        )
+    except Exception as e:
+        logger.warning(f"Essay prefilter query failed: {e}")
+        return set()
+    flagged = set()
+    for row in rows or []:
+        full_text = row.get("full_text")
+        if isinstance(full_text, str) and is_ruankao_essay(full_text):
+            flagged.add(str(row["id"]))
+    return flagged
 
 
 def _source_type_group_key(asset: Any) -> str:
@@ -892,6 +944,8 @@ def _source_to_response(
         "embedded_chunks": embedded_chunks,
         "created": str(source.created),
         "updated": str(source.updated),
+        # 软考论文识别（ADR-021 规则引擎；详情端点已有全文直接算）
+        "is_essay": is_ruankao_essay(source.full_text or ""),
     }
     fields.update(extras)
     return SourceResponse(**fields)
@@ -954,6 +1008,8 @@ async def _build_content_state(
                 status_code=400, detail="Content is required for text type"
             )
         content_state["content"] = source_data.content
+        if source_data.text_format:
+            content_state["text_format"] = source_data.text_format
     else:
         raise HTTPException(
             status_code=400,
@@ -1230,10 +1286,15 @@ async def _resolve_source_file(source_id: str) -> tuple[str, str]:
 
 
 def _is_source_file_available(source: Source) -> Optional[bool]:
-    if not source or not source.asset or not source.asset.file_path:
+    if not source or not source.asset:
         return None
 
     file_path = source.asset.file_path
+    if not file_path:
+        # Text-paste sources have no stored file; the download endpoint
+        # synthesizes one from full_text, so availability follows the text.
+        return True if (source.full_text and source.asset.filename) else None
+
     safe_root = os.path.realpath(UPLOADS_FOLDER)
     resolved_path = os.path.realpath(file_path)
 
@@ -1298,18 +1359,41 @@ async def get_source(source_id: str):
         raise HTTPException(status_code=500, detail="Error fetching source")
 
 
+def _text_download_response(source: Source) -> Optional[Response]:
+    """Text-paste sources carry no stored file: synthesize the download from
+    full_text using the format the user picked at creation (.txt / .md)."""
+    if not (source.full_text and source.asset and source.asset.filename):
+        return None
+    filename = source.asset.filename
+    media_type = "text/markdown" if filename.endswith(".md") else "text/plain"
+    return Response(
+        content=source.full_text,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"
+        },
+    )
+
+
 @router.head("/sources/{source_id}/download")
 async def check_source_file(source_id: str):
     """Check if a source has a downloadable file."""
     try:
-        await _resolve_source_file(source_id)
+        try:
+            await _resolve_source_file(source_id)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            source = await Source.get(source_id)
+            if not (source and _text_download_response(source)):
+                raise
         return Response(status_code=200)
     except HTTPException:
         raise
     except OpenNotebookError:
         raise
     except Exception as e:
-        logger.error(f"Error checking file for source {source_id}: {str(e)}")
+        logger.error(f"Error checking file for source {source_id}: {e}")
         raise HTTPException(status_code=500, detail="Failed to verify file")
 
 
@@ -1317,7 +1401,16 @@ async def check_source_file(source_id: str):
 async def download_source_file(source_id: str):
     """Download the original file associated with an uploaded source."""
     try:
-        resolved_path, filename = await _resolve_source_file(source_id)
+        try:
+            resolved_path, filename = await _resolve_source_file(source_id)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            source = await Source.get(source_id)
+            text_response = _text_download_response(source) if source else None
+            if text_response is None:
+                raise
+            return text_response
         return FileResponse(
             path=resolved_path,
             filename=filename,

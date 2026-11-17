@@ -75,6 +75,7 @@ class TestGaAnchorCacheLookup:
         assert found is not None
         assert found.ga == "2023.11"
         assert found.source == "web:https://flink.example"
+        assert query.await_args is not None
         assert query.await_args.args[1] == {"tech": "flink", "version": "1.18"}
 
     @pytest.mark.asyncio
@@ -84,6 +85,7 @@ class TestGaAnchorCacheLookup:
             found = await GaAnchorCache.lookup("  Flink ", " 1.18 ")
 
         assert found is not None
+        assert query.await_args is not None
         assert query.await_args.args[1] == {"tech": "flink", "version": "1.18"}
 
     @pytest.mark.asyncio
@@ -131,6 +133,7 @@ class TestRuankaoConceptCacheLookupMany:
 
         assert set(found) == {"微服务架构", "负载均衡"}
         assert found["微服务架构"]["definition"] == "定义文本"
+        assert query.await_args is not None
         assert query.await_args.args[1] == {"names": ["微服务架构", "负载均衡"]}
 
     @pytest.mark.asyncio

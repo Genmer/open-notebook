@@ -21,6 +21,9 @@ vi.mock('@/lib/hooks/use-project-envs', () => ({
   useMockGenerateProjectEnv: () => ({ mutate: vi.fn(), isPending: false }),
   usePolishBackground: () => ({ mutate: vi.fn(), isPending: false }),
   useProjectEnv: () => ({ data: undefined, isError: false }),
+  useReverifyProjectEnv: () => ({ mutate: vi.fn(), isPending: false }),
+  useRegenerateFromPrd: () => ({ mutate: vi.fn(), isPending: false }),
+  useRegenerateTuning: () => ({ mutate: vi.fn(), isPending: false }),
 }))
 
 // modelLibrary 已填槽：面板走真实 react-query hooks，页测试无 QueryClient
