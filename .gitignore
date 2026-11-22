@@ -177,3 +177,9 @@ project_env_backup_*.json
 /nul
 /本地待办清理报告.md
 .zcode/
+
+# Desktop packaging: downloaded sidecar binaries (surreal.exe, never commit)
+packaging/bin/
+
+# packaging 的 PyInstaller spec 是源码不是产物（38 行 *.spec 的反排除）
+!packaging/*.spec
