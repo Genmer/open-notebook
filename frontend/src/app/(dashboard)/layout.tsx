@@ -2,6 +2,7 @@
 
 import { useAuth } from '@/lib/hooks/use-auth'
 import { useVersionCheck } from '@/lib/hooks/use-version-check'
+import { notifyPageReady } from '@/lib/desktop-bridge'
 import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
@@ -19,9 +20,15 @@ export default function DashboardLayout({
   const { isAuthenticated, isLoading } = useAuth()
   const router = useRouter()
   const [hasCheckedAuth, setHasCheckedAuth] = useState(false)
+  // 页面就绪：鉴权检查结束、加载结束且已登录，首次渲染出功能页面时通知桌面壳显示主窗口
+  const pageReady = !isLoading && hasCheckedAuth && isAuthenticated
 
   // Check for version updates once per session
-  useVersionCheck()
+  useVersionCheck(pageReady)
+
+  useEffect(() => {
+    if (pageReady) notifyPageReady()
+  }, [pageReady])
 
   useEffect(() => {
     // Mark that we've completed the initial auth check

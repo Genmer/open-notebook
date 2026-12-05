@@ -2146,3 +2146,49 @@ class OutlineResult(BaseModel):
 
 
 QuestionGenerateResponse = Union[BreakdownResult, Q2PointsResult, OutlineResult]
+
+
+# Desktop update API models
+UpdateErrorReason = Literal[
+    "network",
+    "rateLimited",
+    "noRelease",
+    "noAsset",
+    "unexpectedDownload",
+    "checksumMismatch",
+    "diskSpace",
+    "writeFailed",
+    "fileMissing",
+]
+UpdateDownloadState = Literal[
+    "idle", "downloading", "verifying", "ready", "failed", "cancelled"
+]
+
+
+class UpdateAssetInfo(BaseModel):
+    name: str
+    size: int
+
+
+class UpdateCheckResponse(BaseModel):
+    supported: bool
+    current_version: Optional[str] = None
+    latest_version: Optional[str] = None
+    has_update: bool = False
+    release_url: Optional[str] = None
+    asset: Optional[UpdateAssetInfo] = None
+    error: Optional[UpdateErrorReason] = None
+    checked_at: Optional[str] = None  # ISO 8601, UTC
+
+
+class UpdateDownloadStatus(BaseModel):
+    supported: bool
+    state: UpdateDownloadState = "idle"
+    version: Optional[str] = None
+    loaded: int = 0
+    total: int = 0
+    error: Optional[UpdateErrorReason] = None
+
+
+class UpdateOpenResponse(BaseModel):
+    opened: bool = True

@@ -711,6 +711,115 @@ class TestImport:
         assert body["summary"]["warnings"] == ["w"]
 
 
+class TestQueuedStateReset:
+    """start/execute 的 queued 写入必须清掉上一个任务的 command_id/result，
+    否则任务进程接手前状态接口会拿旧任务答 completed 并附上旧汇总。"""
+
+    @staticmethod
+    def _reset_state_row(kind: str, message: str) -> list:
+        # UPSERT 落库后的行：重置让 command_id/result 为空
+        return [
+            {
+                "id": f"data_transfer_state:{kind}",
+                "kind": kind,
+                "command_id": None,
+                "progress": {
+                    "stage": "queued",
+                    "percent": 0,
+                    "message": message,
+                    "error": None,
+                },
+                "result": None,
+            }
+        ]
+
+    @staticmethod
+    def _assert_upsert_resets(commands_repo) -> None:
+        upsert_sqls = [str(c.args[0]) for c in commands_repo.call_args_list]
+        assert upsert_sqls
+        assert all(
+            "command_id = NONE" in sql and "result = NONE" in sql for sql in upsert_sqls
+        )
+
+    @pytest.mark.asyncio
+    async def test_start_export_clears_previous_command_and_result(self, client):
+        commands_repo = AsyncMock(return_value=[])
+        with (
+            patch.object(
+                svc,
+                "repo_query",
+                new=AsyncMock(
+                    side_effect=[
+                        [],  # _reject_concurrent
+                        self._reset_state_row("export", "Export queued"),
+                    ]
+                ),
+            ),
+            patch("commands.data_transfer_commands.repo_query", commands_repo),
+            patch.object(
+                svc.CommandService,
+                "submit_command_job",
+                new=AsyncMock(return_value="command:new"),
+            ),
+        ):
+            response = client.post("/api/data-transfer/export")
+            status = client.get("/api/data-transfer/export/status")
+
+        assert response.status_code == 200
+        self._assert_upsert_resets(commands_repo)
+        assert status.status_code == 200
+        body = status.json()
+        assert body["status"] == "queued"
+        # 响应模型总带这两个键；重置后必须是 None（不带旧任务的汇总）
+        assert body["summary"] is None
+        assert body["command_id"] is None
+
+    @pytest.mark.asyncio
+    async def test_execute_import_clears_previous_command_and_result(
+        self, client, tmp_path
+    ):
+        zip_path = tmp_path / svc.PENDING_SCAN_ZIP_NAME
+        zip_path.write_bytes(b"PK\x03\x04fake")
+        sidecar = {
+            "scan_id": "scan-1",
+            "package_sha256": svc._file_sha256(str(zip_path)),
+        }
+        (tmp_path / svc.PENDING_SCAN_SIDECAR_NAME).write_text(json.dumps(sidecar))
+
+        commands_repo = AsyncMock(return_value=[])
+        with (
+            patch.object(svc, "IMPORTS_FOLDER", new=str(tmp_path)),
+            patch.object(
+                svc,
+                "repo_query",
+                new=AsyncMock(
+                    side_effect=[
+                        [],  # _reject_concurrent
+                        self._reset_state_row("import", "Import queued"),
+                    ]
+                ),
+            ),
+            patch("commands.data_transfer_commands.repo_query", commands_repo),
+            patch.object(
+                svc.CommandService,
+                "submit_command_job",
+                new=AsyncMock(return_value="command:new"),
+            ),
+        ):
+            response = client.post(
+                "/api/data-transfer/import/execute", json={"scan_id": "scan-1"}
+            )
+            status = client.get("/api/data-transfer/import/status")
+
+        assert response.status_code == 200
+        self._assert_upsert_resets(commands_repo)
+        assert status.status_code == 200
+        body = status.json()
+        assert body["status"] == "queued"
+        assert body["summary"] is None
+        assert body["command_id"] is None
+
+
 class TestSaveImportUpload:
     @pytest.mark.asyncio
     async def test_streams_upload_to_imports_folder(self, tmp_path):

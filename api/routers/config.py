@@ -1,15 +1,15 @@
 import asyncio
 import time
-import tomllib
-from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Request
 from loguru import logger
 
 from open_notebook.database.repository import repo_query
+from open_notebook.desktop import is_desktop_mode
 from open_notebook.utils.version_utils import (
     compare_versions,
+    get_app_version,
     get_version_from_github_async,
 )
 
@@ -28,15 +28,8 @@ VERSION_CACHE_TTL = 24 * 60 * 60
 
 
 def get_version() -> str:
-    """Read version from pyproject.toml"""
-    try:
-        pyproject_path = Path(__file__).parent.parent.parent / "pyproject.toml"
-        with open(pyproject_path, "rb") as f:
-            pyproject = tomllib.load(f)
-            return pyproject.get("project", {}).get("version", "unknown")
-    except Exception as e:
-        logger.warning(f"Could not read version from pyproject.toml: {e}")
-        return "unknown"
+    """Read version from the bundled pyproject.toml (frozen) or the repo root."""
+    return get_app_version()
 
 
 async def get_latest_version_cached(current_version: str) -> tuple[Optional[str], bool]:
@@ -135,14 +128,16 @@ async def get_config(request: Request):
 
     # Check for updates (with caching and error handling)
     # This MUST NOT break the endpoint - wrapped in try-except as extra safety
-    latest_version = None
-    has_update = False
+    latest_version, has_update = None, False
 
-    try:
-        latest_version, has_update = await get_latest_version_cached(current_version)
-    except Exception as e:
-        # Extra safety: ensure version check never breaks the config endpoint
-        logger.error(f"Unexpected error during version check: {e}")
+    # 桌面模式的更新检查在 /api/updates/check，启动路径上不联网
+    if not is_desktop_mode():
+        try:
+            latest_version, has_update = await get_latest_version_cached(
+                current_version
+            )
+        except Exception as e:
+            logger.error(f"Unexpected error during version check: {e}")
 
     # Check database health
     db_health = await check_database_health()

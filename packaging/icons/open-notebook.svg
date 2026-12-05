@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!--
+    Open Notebook app icon — "N × bookmark" (concept C).
+    Master file. Do not hand-edit the PNG/ICO/ICNS derivatives: run
+      node packaging/icons/build_icons.mjs
+    Geometry follows the Apple icon grid: 1024 canvas, 824 squircle (rx ≈ 22.5 %),
+    transparent outside. build_icons.mjs derives the Windows/favicon variant by
+    zooming the viewBox (squircle fills ~89 % of the tile instead of 80 %).
+  -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2ee6d6"/>
+      <stop offset="1" stop-color="#009488"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="clip">
+      <rect x="100" y="100" width="824" height="824" rx="186"/>
+    </clipPath>
+    <filter id="sh" x="-30%" y="-30%" width="160%" height="170%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="16"/>
+      <feOffset dy="18" result="o"/>
+      <feComponentTransfer result="s"><feFuncA type="linear" slope="0.35"/></feComponentTransfer>
+      <feMerge><feMergeNode in="s"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+  <rect x="100" y="100" width="824" height="420" fill="url(#sheen)" clip-path="url(#clip)"/>
+
+  <!-- N: left stem, diagonal, right stem ending in a bookmark notch -->
+  <g filter="url(#sh)" fill="#0e1629">
+    <rect x="281" y="300" width="118" height="440" rx="59"/>
+    <path d="M340 681 L684 359" stroke="#0e1629" stroke-width="118" stroke-linecap="round" fill="none"/>
+    <circle cx="684" cy="359" r="59"/>
+    <path d="M625 359 h118 v381 l-59 -56 l-59 56 z"/>
+  </g>
+  <!-- ribbon highlight on the diagonal -->
+  <path d="M340 681 L684 359" stroke="#ffffff" stroke-width="118" stroke-linecap="round" fill="none" opacity="0.08"/>
+</svg>

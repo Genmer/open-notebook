@@ -111,6 +111,9 @@ const TABLE_LABEL_KEYS: Record<string, string> = {
   default_models: 'dataManagement.tables.default_models',
   project_env: 'dataManagement.tables.project_env',
   project_env_verification: 'dataManagement.tables.project_env_verification',
+  chat_context_pref: 'dataManagement.tables.chat_context_pref',
+  model_essay_mark: 'dataManagement.tables.model_essay_mark',
+  ruankao_essay_structure: 'dataManagement.tables.ruankao_essay_structure',
   files: 'dataManagement.tables.files',
 }
 

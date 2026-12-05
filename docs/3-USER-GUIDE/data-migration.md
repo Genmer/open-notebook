@@ -36,12 +36,16 @@ Large libraries can take a while — the summary shows the package size and per-
 
 A **"Full export"** bundles your whole library:
 
-- Notebooks, sources, notes and transformations
+- Notebooks (with each notebook's last-viewed time), sources, notes and transformations
 - Source views, folders and folder memberships
-- Insights attached to sources
+- Insights attached to sources, and source annotations with your annotation color settings
+- Prompt templates (agents)
 - Relations between records (source-to-notebook links, note links, group memberships)
 - Embedding vectors for all sources
 - Attachments — the original uploaded files
+- Project environments, each with its latest verification run
+- Model-essay library marks and essay structure results
+- Chat context preferences — which sources you include or exclude per notebook and folder
 - System settings: content processing settings and custom prompts
 
 Tick **"Include model configuration"** to also add your provider setup: credentials (including API keys), models and default model assignments.

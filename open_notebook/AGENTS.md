@@ -75,6 +75,11 @@ Normative rules for working on the Python backend. Architecture and design ratio
 | `OPEN_NOTEBOOK_CHUNK_SIZE` / `_CHUNK_OVERLAP` | Token-based (default 400 / 15%); Settings page (DB) overrides env only when explicitly filled in, no restart needed |
 | `OPEN_NOTEBOOK_MAX_UPLOAD_SIZE_MB` | Upload cap (default 1024 = 1 GB) |
 | `CORS_ORIGINS` | Restrict before production |
+| `OPEN_NOTEBOOK_DESKTOP` | Desktop-mode switch; the macOS launcher sets it to `1` — users never set it by hand |
+| `OPEN_NOTEBOOK_DESKTOP_HOME` | Desktop app home directory (macOS: `~/Library/Application Support/OpenNotebook`); set by the launcher |
+| `OPEN_NOTEBOOK_DESKTOP_UPDATES_DIR` | Optional override of the folder downloaded installers go to; must be an absolute path |
+| `OPEN_NOTEBOOK_DESKTOP_UPDATE_REPOSITORY` | Update source as `owner/repo` (default `Genmer/open-notebook`) |
+| `OPEN_NOTEBOOK_GITHUB_TOKEN` | GitHub token to raise update-check rate limits; read at call time, never logged |
 
 ## Deep dives
 

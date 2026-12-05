@@ -315,7 +315,7 @@ async def start_export(
     await _reject_concurrent("export_data")
     # Reset the state record so the UI immediately leaves the previous run's
     # terminal state.
-    await set_transfer_state("export", "queued", 0, "Export queued")
+    await set_transfer_state("export", "queued", 0, "Export queued", reset=True)
     try:
         command_id = await CommandService.submit_command_job(
             "open_notebook",
@@ -756,7 +756,7 @@ async def execute_import(request: ImportExecuteRequest) -> str:
         )
 
     await _reject_concurrent("import_data")
-    await set_transfer_state("import", "queued", 0, "Import queued")
+    await set_transfer_state("import", "queued", 0, "Import queued", reset=True)
     try:
         command_id = await CommandService.submit_command_job(
             "open_notebook",

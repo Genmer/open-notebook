@@ -3,12 +3,39 @@ Version utilities for Open Notebook.
 Handles version comparison, GitHub version fetching, and package version management.
 """
 
+import sys
+import tomllib
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from urllib.parse import urlparse
 
 import requests  # type: ignore
 import tomli
 from packaging.version import parse as parse_version
+
+
+def get_app_version() -> str:
+    """App version from the bundled pyproject.toml; "unknown" when unavailable.
+
+    Frozen builds read <sys._MEIPASS>/pyproject.toml (bundled by the packaging
+    step); source runs read the repo root copy — the same location the old
+    reader in api/routers/config.py used.
+    """
+    candidates = []
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        candidates.append(Path(bundle) / "pyproject.toml")
+    candidates.append(Path(__file__).resolve().parents[2] / "pyproject.toml")
+    for path in candidates:
+        try:
+            with open(path, "rb") as f:
+                data = tomllib.load(f)
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        version_str = data.get("project", {}).get("version")
+        if version_str:
+            return str(version_str)
+    return "unknown"
 
 
 async def get_version_from_github_async(repo_url: str, branch: str = "main") -> str:

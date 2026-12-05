@@ -62,4 +62,6 @@ export const QUERY_KEYS = {
     ['ruankao-essay-marks', 'library', viewId] as const,
   essayMarkStatus: (sourceId: string) =>
     ['ruankao-essay-marks', 'status', sourceId] as const,
+  desktopUpdateCheck: ['desktop-updates', 'check'] as const,
+  desktopUpdateDownload: ['desktop-updates', 'download'] as const,
 }

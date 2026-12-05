@@ -72,3 +72,4 @@ What this makes easier, what it makes harder, what to watch. (bullets)
 | [ADR-023](ADR-023-llm-progress-streams-and-regen-rounds-on-success.md) | LLM 进度走 SSE 孪生端点：一次性调用无状态、素材框注册表持有（断连后台续跑）；`regen_rounds` 改为成功后计数（作废先落库防刷新绕过） | Accepted |
 | [PDR-003](PDR-003-source-annotation-system.md) | 来源标注系统规划定稿——18 项开放问题全部裁决（页级路由/条件互斥/标称对账等；规划与 MVP 任务清单见 `../plans/`） | Accepted |
 | [PDR-004](PDR-004-agents-and-parallel-chat.md) | 智能体配置与多路并发对话——智能体表+配置页+分组选择器；并发走后端单 SSE 端点（执行与持久化解耦）；工作流缓做，锁定"预设链"演进形态 | Accepted |
+| [ADR-024](ADR-024-desktop-startup-progress-and-github-updates.md) | 桌面版启动白屏治理与 GitHub 更新接入——桌面模式下 /api/config 不联网、启动进度带百分比、主窗口等页面就绪再显示（15 秒兜底）、更新由后端下载并做 sha256 校验 | Accepted |

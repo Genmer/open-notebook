@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback, useRef } from 'react'
 import { ConnectionError } from '@/lib/types/config'
 import { ConnectionErrorOverlay } from '@/components/errors/ConnectionErrorOverlay'
 import { getConfig, resetConfig } from '@/lib/config'
+import { notifyPageReady } from '@/lib/desktop-bridge'
 
 interface ConnectionGuardProps {
   children: React.ReactNode
@@ -79,6 +80,11 @@ export function ConnectionGuard({ children }: ConnectionGuardProps) {
   useEffect(() => {
     checkConnection()
   }, [checkConnection])
+
+  // 错误覆盖层出现时也要通知页面就绪，否则桌面主窗口一直在启动画面转圈
+  useEffect(() => {
+    if (error) notifyPageReady()
+  }, [error])
 
   // Add keyboard shortcut for retry (R key)
   useEffect(() => {

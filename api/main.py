@@ -33,6 +33,7 @@ from api.routers import (
     config,
     credentials,
     data_transfer,
+    desktop_updates,
     embedding,
     embedding_rebuild,
     episode_profiles,
@@ -474,6 +475,7 @@ app.include_router(languages.router, prefix="/api", tags=["languages"])
 app.include_router(usage.router, prefix="/api", tags=["usage"])
 app.include_router(storage.router, prefix="/api", tags=["storage"])
 app.include_router(data_transfer.router, prefix="/api", tags=["data-transfer"])
+app.include_router(desktop_updates.router, prefix="/api", tags=["desktop-updates"])
 
 
 @app.get("/")

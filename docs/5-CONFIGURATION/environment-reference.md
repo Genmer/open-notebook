@@ -34,6 +34,7 @@ Variables read by the frontend (`API_URL`, `INTERNAL_API_URL`, `NEXT_PUBLIC_*`, 
 | Frontend | The Next.js server, at runtime |
 | Frontend build | Compiled into the frontend when it is built. Setting it on the published image does nothing |
 | Container | The image's entrypoint or supervisord, at container start |
+| Desktop app | The macOS .app build — its launcher process and the update check running inside it |
 
 ---
 
@@ -221,6 +222,24 @@ If an engine is selected in Settings but its runtime is missing, extraction fall
 Tracing sends prompts and source content to LangSmith. Setup: https://smith.langchain.com/
 
 SurrealDB's own log level is the `--log` argument in the `surrealdb` service's `command:` (`info` in the shipped compose file).
+
+---
+
+## Desktop app (macOS .app)
+
+Variables read by the macOS desktop build. They do nothing in Docker or when running from source — the API, worker and frontend ignore them.
+
+The first two are set by the app's own launcher; you normally never set them by hand.
+
+| Variable | Default | Read by | Description |
+|----------|---------|---------|-------------|
+| `OPEN_NOTEBOOK_DESKTOP` | none | Desktop app | Set to `1` by the launcher to switch the stack into desktop mode. Users don't set it manually |
+| `OPEN_NOTEBOOK_DESKTOP_HOME` | none | Desktop app | Set by the launcher to the app home directory, `~/Library/Application Support/OpenNotebook` on macOS. Users don't set it manually |
+| `OPEN_NOTEBOOK_DESKTOP_UPDATES_DIR` | `<home>/updates` | Desktop app | Overrides the folder downloaded installers are saved to. Must be an absolute path. Meant for tests |
+| `OPEN_NOTEBOOK_DESKTOP_UPDATE_REPOSITORY` | `Genmer/open-notebook` | Desktop app | Where the app looks for updates, as `owner/repo`. Point it at your fork if you publish releases there yourself |
+| `OPEN_NOTEBOOK_GITHUB_TOKEN` | none | Desktop app | GitHub token used only to raise API rate limits during update checks. Read when a check runs; never logged |
+
+The API host (`api.github.com`) and the download host are fixed in the app and not configurable. How desktop installers are built and published is described in `packaging/DESKTOP_PACKAGING_NOTES.md` (§9) in the repository.
 
 ---
 

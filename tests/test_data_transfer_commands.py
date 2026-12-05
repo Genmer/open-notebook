@@ -362,7 +362,7 @@ def _apply_scope_where(
     """Apply the notebook-scope IN filters the notebook-scope export injects.
 
     Handles "<field> IN $<param>" clauses for the field names the command
-    actually emits (id, source, in, out); other SQL passes through untouched.
+    actually emits (id, source, in, out, notebook); other SQL passes through.
     """
     if "(source IN $sources) OR (target_type = 'source_group')" in sql:
         # model_essay_mark: 来源级标记跟选中来源，文件夹级标记整表带走
@@ -379,6 +379,7 @@ def _apply_scope_where(
         ("source", "sources"),
         ("in", "sources"),
         ("out", "notebooks"),
+        ("notebook", "notebooks"),
     ):
         if f"{field} IN ${param}" in sql and params and params.get(param):
             wanted = {str(v) for v in params[param]}
@@ -618,7 +619,7 @@ class TestExport:
             assert "files/s1/report.pdf" in names
 
             manifest = json.loads(zf.read("manifest.json"))
-            assert manifest["format_version"] == 5
+            assert manifest["format_version"] == 6
             assert manifest["package_type"] == "full"
             assert manifest["counts"]["source"] == 1
             assert manifest["counts"]["source_embedding"] == 2
@@ -682,9 +683,8 @@ class TestExport:
             "model_usage",
             "chat_session",
             "command",
+            "refers_to",
         ]
-        # refers_to left this list on purpose: it is only the chat-session
-        # citation edge now exported with the package (see EDGE_TABLES).
         for sql, _ in recorder.queries:
             # State writes carry a command_id field, never the command table.
             if sql.startswith("UPSERT $target SET"):
@@ -782,14 +782,30 @@ class TestExport:
         assert output.skipped_files[0]["reason"] == "invalid_path"
         assert output.skipped_files[0]["source_id"] == SOURCE_ID
 
+    @pytest.mark.asyncio
+    async def test_full_export_has_no_refers_to_member(self, tmp_path):
+        # refers_to rows exist in this environment but must not enter the
+        # package (retired member table, format v6).
+        tables = _default_rows()
+        tables["refers_to"] = [{"in": "chat_session:c1", "out": NOTEBOOK_ID}]
+        recorder = TransferRecorder(tables=tables)
+        output = await _run_export(recorder, str(tmp_path / "exports"), str(tmp_path))
+        assert output.success is True
+
+        with zipfile.ZipFile(output.package_path) as zf:
+            assert "data/refers_to.ndjson" not in zf.namelist()
+            assert "refers_to" not in output.counts
+
 
 class TestNotebookScopeExport:
     """scope='notebooks' topic packages: row filtering, edge inclusion, errors."""
 
-    def test_edge_tables_include_refers_to(self):
-        # Regression pin: refers_to (chat-session citations) round-trips with
-        # the package for completeness, alongside the reference membership edge.
-        assert "refers_to" in dtc.EDGE_TABLES
+    def test_edge_tables_exclude_refers_to(self):
+        # refers_to（对话会话引用边）v6 起退役：对话会话不进包，这些行导入
+        # 后必然被跳过；旧包带着它仍可导入（见 RETIRED_MEMBER_TABLES）。
+        assert "refers_to" not in dtc.EDGE_TABLES
+        assert "refers_to" not in dtc.ALL_TABLES
+        assert "refers_to" in dtc.RETIRED_MEMBER_TABLES
 
     @pytest.mark.asyncio
     async def test_notebook_scope_requires_ids(self, tmp_path):
@@ -835,7 +851,8 @@ class TestNotebookScopeExport:
             }
         )
         # Second notebook's membership lives on the reference edge (in=source,
-        # out=notebook); refers_to only carries a chat-session citation.
+        # out=notebook). refers_to rows stay in the fixture but must not reach
+        # the package (retired member table).
         tables["reference"].append({"in": "source:s2", "out": "notebook:n2"})
         tables["refers_to"] = [
             {"in": "chat_session:c1", "out": NOTEBOOK_ID},
@@ -888,8 +905,7 @@ class TestNotebookScopeExport:
             assert embeddings == {SOURCE_ID}
             membership = {(r["in"], r["out"]) for r in rows("reference")}
             assert membership == {(SOURCE_ID, NOTEBOOK_ID)}
-            refers = {(r["in"], r["out"]) for r in rows("refers_to")}
-            assert refers == {("chat_session:c1", NOTEBOOK_ID)}
+            assert "data/refers_to.ndjson" not in names
             # Annotations follow their source into (or out of) the package.
             annotations = {r["source"] for r in rows("source_annotation")}
             assert annotations == {SOURCE_ID}
@@ -901,6 +917,7 @@ class TestNotebookScopeExport:
             assert rows("transformation")
             assert rows("source_view")
             manifest = json.loads(zf.read("manifest.json"))
+            assert "refers_to" not in manifest["counts"]
             assert manifest["package_type"] == "full"
             assert manifest["counts"]["source"] == 1
             assert manifest["counts"]["notebook"] == 1
@@ -1345,6 +1362,51 @@ class TestImport:
         assert recorder.state_stages("import")[-1] == "failed"
         assert not package.exists()
 
+    @pytest.mark.asyncio
+    async def test_import_legacy_package_with_refers_to_member_still_imports(
+        self, tmp_path
+    ):
+        uploads = tmp_path / "uploads"
+        uploads.mkdir()
+        package = tmp_path / "v5_with_refers_to.zip"
+        # Second line is deliberately corrupt: a retired member file must not
+        # even be opened, so it cannot fail the import.
+        member = b'{"in": "chat_session:c1", "out": "notebook:n1"}\n{"in": broken\n'
+        _build_package(
+            package,
+            _package_rows(),
+            {},
+            format_version=5,
+            member_extra={"data/refers_to.ndjson": member},
+        )
+
+        recorder = TransferRecorder(models=["model:m1"])
+        result = await _run_import(recorder, str(uploads), package)
+        assert result.success is True
+        assert result.imported["source"] == 1
+        assert "refers_to" not in result.imported
+        assert "refers_to" not in result.skipped
+        assert result.warnings == []
+        assert not [sql for sql, _ in recorder.writes if "refers_to" in sql]
+        assert not package.exists()
+
+    @pytest.mark.asyncio
+    async def test_import_rejects_unknown_data_table_member(self, tmp_path):
+        uploads = tmp_path / "uploads"
+        uploads.mkdir()
+        package = tmp_path / "unknown_table.zip"
+        _build_package(
+            package,
+            _package_rows(),
+            {},
+            member_extra={"data/not_a_table.ndjson": b'{"id": "not_a_table:x"}\n'},
+        )
+
+        recorder = TransferRecorder(models=["model:m1"])
+        with pytest.raises(ValueError, match="Unknown data table"):
+            await _run_import(recorder, str(uploads), package)
+        assert recorder.writes == []
+
 
 class TestConfigTables:
     @pytest.mark.asyncio
@@ -1554,7 +1616,7 @@ class TestModelExport:
                 "manifest.json",
             ]
             manifest = json.loads(zf.read("manifest.json"))
-            assert manifest["format_version"] == 5
+            assert manifest["format_version"] == 6
             assert manifest["package_type"] == "models"
             assert manifest["counts"] == {
                 "credential": 1,
@@ -2087,7 +2149,7 @@ class TestProjectEnvExport:
 
         with zipfile.ZipFile(output.package_path) as zf:
             manifest = json.loads(zf.read("manifest.json"))
-            assert manifest["format_version"] == 5
+            assert manifest["format_version"] == 6
             assert manifest["counts"]["project_env"] == 1
             assert manifest["counts"]["project_env_verification"] == 1
 
@@ -2520,7 +2582,7 @@ class TestAgentExport:
 
         with zipfile.ZipFile(output.package_path) as zf:
             manifest = json.loads(zf.read("manifest.json"))
-            assert manifest["format_version"] == 5
+            assert manifest["format_version"] == 6
             assert manifest["counts"]["agent"] == 2
 
             rows = [
@@ -2802,7 +2864,7 @@ class TestEssayTablesExport:
 
         with zipfile.ZipFile(output.package_path) as zf:
             manifest = json.loads(zf.read("manifest.json"))
-        assert manifest["format_version"] == 5
+        assert manifest["format_version"] == 6
         assert manifest["counts"]["model_essay_mark"] == 2
         assert manifest["counts"]["ruankao_essay_structure"] == 1
 
@@ -2964,5 +3026,496 @@ class TestEssayTablesValidation:
                 dtc._validate_package(zf)
 
     def test_v5_manifest_version_accepted_in_supported_list(self):
-        assert dtc.FORMAT_VERSION == 5
-        assert 5 in dtc.SUPPORTED_FORMAT_VERSIONS
+        assert dtc.FORMAT_VERSION == 6
+        assert dtc.SUPPORTED_FORMAT_VERSIONS == (1, 2, 3, 4, 5, 6)
+
+
+class TestNotebookLastViewed:
+    @pytest.mark.asyncio
+    async def test_last_viewed_at_round_trips(self, tmp_path):
+        tables = _default_rows()
+        viewed_n1 = datetime(2026, 9, 3, tzinfo=timezone.utc)
+        viewed_n2 = datetime(2026, 9, 4, 12, 30, tzinfo=timezone.utc)
+        tables["notebook"] = [
+            _default_rows()["notebook"][0] | {"last_viewed_at": viewed_n1},
+            {
+                "id": "notebook:n2",
+                "name": "Other",
+                "description": "",
+                "archived": False,
+            }
+            | {"last_viewed_at": viewed_n2},
+        ]
+        export_recorder = TransferRecorder(tables=tables)
+        output = await _run_export(
+            export_recorder, str(tmp_path / "exports"), str(tmp_path)
+        )
+        assert output.success is True
+
+        rows = _read_ndjson(output.package_path, "notebook")
+        assert {r["id"]: r["last_viewed_at"] for r in rows} == {
+            "notebook:n1": "2026-09-03 00:00:00+00:00",
+            "notebook:n2": "2026-09-04 12:30:00+00:00",
+        }
+
+        import_recorder = TransferRecorder(models=["model:m1"])
+        result = await _run_import(
+            import_recorder, str(tmp_path / "uploads"), output.package_path
+        )
+        assert result.success is True
+        assert result.warnings == []
+        imported_viewed = {}
+        for sql, params in import_recorder.writes:
+            if not sql.startswith("CREATE notebook") or params is None:
+                continue
+            for statement in sql.split(";"):
+                rid = re.match(r"\s*CREATE (notebook:\S+) SET", statement)
+                param = re.search(r"last_viewed_at = \$(\w+)", statement)
+                if rid and param:
+                    imported_viewed[rid.group(1)] = params[param.group(1)]
+        assert imported_viewed == {
+            NOTEBOOK_ID: viewed_n1,
+            "notebook:n2": viewed_n2,
+        }
+
+    @pytest.mark.asyncio
+    async def test_legacy_package_without_last_viewed_at_leaves_field_unset(
+        self, tmp_path
+    ):
+        uploads = tmp_path / "uploads"
+        uploads.mkdir()
+        package = tmp_path / "legacy.zip"
+        _build_package(package, _package_rows(), {}, format_version=5)
+
+        import_recorder = TransferRecorder(models=["model:m1"])
+        result = await _run_import(import_recorder, str(uploads), package)
+        assert result.success is True
+        assert result.warnings == []
+        sql, params = [
+            (s, p) for s, p in import_recorder.writes if "CREATE notebook:n1 SET" in s
+        ][0]
+        assert "last_viewed_at" not in sql
+        assert "p0_last_viewed_at" not in (params or {})
+
+
+class TestSourceAssetFilename:
+    @pytest.mark.asyncio
+    async def test_text_source_filename_round_trips(self, tmp_path):
+        tables = _default_rows()
+        tables["source"] = [_source_row() | {"asset": {"filename": "笔记.txt"}}]
+        export_recorder = TransferRecorder(tables=tables)
+        output = await _run_export(
+            export_recorder, str(tmp_path / "exports"), str(tmp_path)
+        )
+        assert output.success is True
+        assert _read_ndjson(output.package_path, "source")[0]["asset"] == {
+            "filename": "笔记.txt"
+        }
+
+        import_recorder = TransferRecorder(models=["model:m1"])
+        result = await _run_import(
+            import_recorder, str(tmp_path / "uploads"), output.package_path
+        )
+        assert result.success is True
+        assert result.warnings == []
+        assert not [
+            sql for sql, _ in import_recorder.writes if "UPDATE $id SET asset" in sql
+        ]
+        _, params = [
+            (sql, p)
+            for sql, p in import_recorder.writes
+            if "CREATE source:s1 SET" in sql
+        ][0]
+        assert params is not None
+        assert params["p0_asset"] == {"filename": "笔记.txt"}
+
+    @pytest.mark.asyncio
+    async def test_text_source_without_file_keeps_filename(self, tmp_path):
+        uploads = tmp_path / "uploads"
+        uploads.mkdir()
+        package = tmp_path / "paste.zip"
+        rows = _package_rows()
+        rows["source"] = [rows["source"][0] | {"asset": {"filename": "笔记.txt"}}]
+        _build_package(package, rows, {})
+
+        import_recorder = TransferRecorder(models=["model:m1"])
+        result = await _run_import(import_recorder, str(uploads), package)
+        assert result.success is True
+        assert result.warnings == []
+        assert not [
+            sql for sql, _ in import_recorder.writes if "UPDATE $id SET asset" in sql
+        ]
+        _, params = [
+            (sql, p)
+            for sql, p in import_recorder.writes
+            if "CREATE source:s1 SET" in sql
+        ][0]
+        assert params is not None
+        assert params["p0_asset"] == {"filename": "笔记.txt"}
+
+    @pytest.mark.asyncio
+    async def test_filename_survives_file_restore(self, tmp_path):
+        uploads = tmp_path / "uploads"
+        uploads.mkdir()
+        (uploads / "report.pdf").write_bytes(b"asset pdf")
+
+        tables = _default_rows()
+        tables["source"] = [
+            _source_row(file_path=str(uploads / "report.pdf"))
+            | {
+                "asset": {
+                    "file_path": str(uploads / "report.pdf"),
+                    "url": "https://example.com/report.pdf",
+                    "filename": "report.pdf",
+                }
+            }
+        ]
+        export_recorder = TransferRecorder(tables=tables)
+        output = await _run_export(
+            export_recorder, str(tmp_path / "exports"), str(uploads)
+        )
+        assert output.success is True
+
+        import_recorder = TransferRecorder(models=["model:m1"])
+        result = await _run_import(
+            import_recorder, str(tmp_path / "uploads2"), output.package_path
+        )
+        assert result.success is True
+        _, create_params = [
+            (sql, p)
+            for sql, p in import_recorder.writes
+            if "CREATE source:s1 SET" in sql
+        ][0]
+        assert create_params is not None
+        # 来源环境的 file_path 不进包；url/filename 先落库，文件还原后补 file_path
+        assert set(create_params["p0_asset"]) == {"url", "filename"}
+        _, update_params = [
+            (sql, p)
+            for sql, p in import_recorder.writes
+            if "UPDATE $id SET asset" in sql
+        ][0]
+        assert update_params is not None
+        assert set(update_params["asset"]) == {"file_path", "url", "filename"}
+        assert update_params["asset"]["file_path"] == str(
+            tmp_path / "uploads2" / "report.pdf"
+        )
+        assert update_params["asset"]["filename"] == "report.pdf"
+
+    @pytest.mark.asyncio
+    async def test_every_packaged_filename_survives_import(self, tmp_path):
+        uploads = tmp_path / "uploads"
+        uploads.mkdir()
+        rows = _package_rows()
+        # 三种都带 filename 的来源：仅 filename（粘贴文本）、url+filename、
+        # file_path+url+filename 且包里带附件
+        rows["source"] = [
+            {
+                "id": SOURCE_ID,
+                "title": "Pasted",
+                "asset": {"filename": "粘贴笔记.txt"},
+                "embedding_status": "completed",
+                "total_chunks": 1,
+                "embedded_chunks": 1,
+                "created": "2026-09-01T00:00:00+00:00",
+            },
+            {
+                "id": "source:s2",
+                "title": "Link",
+                "asset": {"url": "https://example.com/b.md", "filename": "b.md"},
+                "embedding_status": "completed",
+                "total_chunks": 1,
+                "embedded_chunks": 1,
+                "created": "2026-09-01T00:00:00+00:00",
+            },
+            {
+                "id": "source:s3",
+                "title": "With file",
+                "asset": {
+                    "file_path": "/source-env/uploads/a.pdf",
+                    "url": "https://example.com/a.pdf",
+                    "filename": "a.pdf",
+                },
+                "embedding_status": "completed",
+                "total_chunks": 1,
+                "embedded_chunks": 1,
+                "created": "2026-09-01T00:00:00+00:00",
+            },
+        ]
+        package = tmp_path / "multi.zip"
+        _build_package(package, rows, {"files/s3/a.pdf": b"asset a"})
+
+        recorder = TransferRecorder(models=["model:m1"])
+        result = await _run_import(recorder, str(uploads), package)
+        assert result.success is True
+        assert result.warnings == []
+        assert result.imported["source"] == 3
+
+        imported_names = {}
+        for sql, params in recorder.writes:
+            if not sql.startswith("CREATE source") or params is None:
+                continue
+            for statement in sql.split(";"):
+                rid = re.match(r"\s*CREATE (source:\S+) SET", statement)
+                param = re.search(r"asset = \$(\w+)", statement)
+                if not (rid and param):
+                    continue
+                asset = params[param.group(1)]
+                assert isinstance(asset, dict) and asset.get("filename"), statement
+                imported_names[rid.group(1)] = asset["filename"]
+        # 包里每个带 filename 的来源行，导入后 filename 都还在（数量相等）
+        assert imported_names == {
+            r["id"]: r["asset"]["filename"] for r in rows["source"]
+        }
+
+        # 带附件的来源：文件还原后的 asset 三项齐全，filename 也没丢
+        restores = [
+            p for sql, p in recorder.writes if sql.startswith("UPDATE $id SET asset")
+        ]
+        assert len(restores) == 1
+        assert restores[0] is not None
+        assert restores[0]["asset"] == {
+            "file_path": str(uploads / "a.pdf"),
+            "url": "https://example.com/a.pdf",
+            "filename": "a.pdf",
+        }
+
+
+# --- chat context preferences transfer (format v6) ---
+
+PREF_UNGROUPED_ID = "chat_context_pref:p1"
+PREF_ALL_VIEW_ID = "chat_context_pref:p2"
+PREF_GHOST_SOURCE_ID = "chat_context_pref:p3"
+
+
+def _chat_context_pref_rows() -> List[Dict[str, Any]]:
+    """Three prefs on the fixture notebook: the ungrouped bucket (folder None),
+    the whole-notebook view (folder source_group:__all__), and one whose
+    source no longer exists (imports anyway, no reference checks)."""
+    ts = "2026-11-01T00:00:00+00:00"
+    return [
+        {
+            "id": PREF_UNGROUPED_ID,
+            "notebook": NOTEBOOK_ID,
+            "source": SOURCE_ID,
+            "folder": None,
+            "mode": "off",
+            "created": ts,
+            "updated": ts,
+        },
+        {
+            "id": PREF_ALL_VIEW_ID,
+            "notebook": NOTEBOOK_ID,
+            "source": SOURCE_ID,
+            "folder": "source_group:__all__",
+            "mode": "insights",
+            "created": ts,
+            "updated": ts,
+        },
+        {
+            "id": PREF_GHOST_SOURCE_ID,
+            "notebook": NOTEBOOK_ID,
+            "source": "source:ghost",
+            "folder": GROUP_ID,
+            "mode": "full",
+            "created": ts,
+            "updated": ts,
+        },
+    ]
+
+
+class TestChatContextPrefExport:
+    @pytest.mark.asyncio
+    async def test_full_export_counts_and_whitelist(self, tmp_path):
+        tables = _default_rows()
+        tables["chat_context_pref"] = [
+            row | {"internal_runtime_state": "never exported"}
+            for row in _chat_context_pref_rows()
+        ]
+        recorder = TransferRecorder(tables=tables)
+        output = await _run_export(recorder, str(tmp_path / "exports"), str(tmp_path))
+        assert output.success is True
+        assert output.counts["chat_context_pref"] == 3
+
+        rows = _read_ndjson(output.package_path, "chat_context_pref")
+        assert len(rows) == 3
+        assert set(rows[0]) == {
+            "id",
+            "notebook",
+            "source",
+            "folder",
+            "mode",
+            "created",
+            "updated",
+        }
+        assert all("internal_runtime_state" not in r for r in rows)
+
+    @pytest.mark.asyncio
+    async def test_round_trip_restores_rows_and_record_links(self, tmp_path):
+        tables = _default_rows()
+        tables["chat_context_pref"] = _chat_context_pref_rows()
+        export_recorder = TransferRecorder(tables=tables)
+        output = await _run_export(
+            export_recorder, str(tmp_path / "exports"), str(tmp_path)
+        )
+        assert output.success is True
+
+        import_recorder = TransferRecorder(models=["model:m1"])
+        result = await _run_import(
+            import_recorder, str(tmp_path / "uploads"), output.package_path
+        )
+        assert result.success is True
+        assert result.imported["chat_context_pref"] == 3
+        assert result.warnings == []
+
+        _, params = [
+            (sql, p)
+            for sql, p in import_recorder.writes
+            if "CREATE chat_context_pref" in sql
+        ][0]
+        assert params is not None
+        # notebook/source/folder are record links, not bare strings
+        assert isinstance(params["p0_notebook"], RecordID)
+        assert isinstance(params["p0_source"], RecordID)
+        assert str(params["p0_notebook"]) == NOTEBOOK_ID
+        # the ungrouped row's folder is unset: no p*_folder param at all
+        assert "p0_folder" not in params
+        assert str(params["p1_folder"]) == "source_group:__all__"
+        # the ghost-source row and its group folder import as-is
+        assert str(params["p2_source"]) == "source:ghost"
+        assert str(params["p2_folder"]) == GROUP_ID
+
+    @pytest.mark.asyncio
+    async def test_notebook_scope_carries_only_selected_notebook_rows(self, tmp_path):
+        tables = _default_rows()
+        tables["notebook"].append(
+            {"id": "notebook:n2", "name": "Other", "description": "", "archived": False}
+        )
+        tables["chat_context_pref"] = _chat_context_pref_rows() + [
+            {
+                "id": "chat_context_pref:p4",
+                "notebook": "notebook:n2",
+                "source": SOURCE_ID,
+                "folder": None,
+                "mode": "off",
+                "created": "2026-11-01T00:00:00+00:00",
+                "updated": "2026-11-01T00:00:00+00:00",
+            }
+        ]
+        recorder = TransferRecorder(tables=tables)
+        output = await _run_export(
+            recorder,
+            str(tmp_path / "exports"),
+            str(tmp_path),
+            scope="notebooks",
+            notebook_ids=[NOTEBOOK_ID],
+        )
+        assert output.success is True
+        assert output.counts["chat_context_pref"] == 3
+
+        pref_ids = {
+            r["id"] for r in _read_ndjson(output.package_path, "chat_context_pref")
+        }
+        assert pref_ids == {PREF_UNGROUPED_ID, PREF_ALL_VIEW_ID, PREF_GHOST_SOURCE_ID}
+
+    @pytest.mark.asyncio
+    async def test_models_scope_carries_none(self, tmp_path, encryption_key):
+        tables = _default_rows()
+        tables["chat_context_pref"] = _chat_context_pref_rows()
+        recorder = TransferRecorder(tables=tables)
+        output = await _run_export(
+            recorder, str(tmp_path / "exports"), str(tmp_path), scope="models"
+        )
+        assert output.success is True
+        assert "chat_context_pref" not in output.counts
+        with zipfile.ZipFile(output.package_path) as zf:
+            assert "data/chat_context_pref.ndjson" not in zf.namelist()
+
+
+class TestChatContextPrefImport:
+    @pytest.mark.asyncio
+    async def test_second_import_skips_existing_ids(self, tmp_path):
+        uploads = tmp_path / "uploads"
+        uploads.mkdir()
+        package = tmp_path / "prefs.zip"
+        _build_package(
+            package,
+            {"chat_context_pref": _chat_context_pref_rows()},
+            {},
+            format_version=6,
+        )
+
+        recorder = TransferRecorder(
+            models=["model:m1"],
+            existing_ids={
+                "chat_context_pref": {
+                    PREF_UNGROUPED_ID,
+                    PREF_ALL_VIEW_ID,
+                    PREF_GHOST_SOURCE_ID,
+                }
+            },
+        )
+        result = await _run_import(recorder, str(uploads), package)
+        assert result.success is True
+        assert not [
+            sql for sql, _ in recorder.writes if "CREATE chat_context_pref" in sql
+        ]
+        assert result.skipped["chat_context_pref"] == 3
+        assert not package.exists()
+
+
+class TestChatContextPrefValidation:
+    def test_v5_package_with_member_rejected(self, tmp_path):
+        package = tmp_path / "v5_with_prefs.zip"
+        _build_package(
+            package,
+            {"chat_context_pref": _chat_context_pref_rows()},
+            {},
+            format_version=5,
+        )
+        with zipfile.ZipFile(package) as zf:
+            with pytest.raises(ValueError, match="format_version 6"):
+                dtc._validate_package(zf)
+
+    @pytest.mark.asyncio
+    async def test_v5_package_without_member_imports(self, tmp_path):
+        uploads = tmp_path / "uploads"
+        uploads.mkdir()
+        package = tmp_path / "v5.zip"
+        _build_package(package, _package_rows(), {}, format_version=5)
+
+        recorder = TransferRecorder(models=["model:m1"])
+        result = await _run_import(recorder, str(uploads), package)
+        assert result.success is True
+        assert result.imported["source"] == 1
+        assert "chat_context_pref" not in result.imported
+
+
+class TestSetTransferStateReset:
+    @pytest.mark.asyncio
+    async def test_reset_clears_previous_command_and_result(self):
+        recorder = TransferRecorder()
+        with patch.multiple("commands.data_transfer_commands", repo_query=recorder):
+            await dtc.set_transfer_state(
+                "export", "queued", 0, "Export queued", reset=True
+            )
+        sql, _ = recorder.queries[-1]
+        assert "command_id = NONE" in sql
+        assert "result = NONE" in sql
+
+    @pytest.mark.asyncio
+    async def test_default_write_does_not_clear(self):
+        # 不带 reset 的进度写入保持原行为：语句里不出现 NONE 赋值
+        recorder = TransferRecorder()
+        with patch.multiple("commands.data_transfer_commands", repo_query=recorder):
+            await dtc.set_transfer_state(
+                "export",
+                "exporting_tables",
+                20,
+                "Exporting",
+                command_id="command:abc",
+            )
+        sql, params = recorder.queries[-1]
+        assert params is not None
+        assert "NONE" not in sql
+        assert "command_id = $command_id" in sql
+        assert params["command_id"] == "command:abc"

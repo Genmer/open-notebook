@@ -5,6 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button'
 import { AlertTriangle, RefreshCw } from 'lucide-react'
 import { enUS } from '@/lib/locales/en-US'
+import { notifyPageReady } from '@/lib/desktop-bridge'
 
 // Use English as fallback for ErrorBoundary (class component cannot use hooks)
 const t = enUS
@@ -34,6 +35,8 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
+    // 错误界面本身也算可用页面，先让桌面主窗口显示出来
+    notifyPageReady()
     console.error('Error caught by boundary:', error, errorInfo)
     this.setState({
       error,

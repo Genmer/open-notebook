@@ -5,7 +5,8 @@ export scope includes it, credential api_keys are written decrypted (ADR-014
 risk accepted by product) and re-encrypted on import with the local
 OPEN_NOTEBOOK_ENCRYPTION_KEY. Format v3 adds project environments; format v4
 adds the agent table (chat personas); format v5 adds the essay-library
-mark and essay-structure tables (软考范文库标记与分段识别结果).
+mark and essay-structure tables (软考范文库标记与分段识别结果). Format v6 adds
+chat_context_pref and stops writing refers_to.
 
 Key invariants (ADR-011, extended by ADR-014):
 - Progress lives in data_transfer_state:{export,import}; surreal-commands has
@@ -76,10 +77,10 @@ TRANSFER_RETRY_CONFIG = {
     "retry_log_level": "warning",
 }
 
-FORMAT_VERSION = 5
+FORMAT_VERSION = 6
 # v1 packages (data/files only) stay importable; model members in a v1 package
 # are a packaging bug and reject the whole import.
-SUPPORTED_FORMAT_VERSIONS = (1, 2, 3, 4, 5)
+SUPPORTED_FORMAT_VERSIONS = (1, 2, 3, 4, 5, 6)
 EXPORT_BATCH = 500
 WRITE_BATCH = 100
 # Per-file skip details kept for the summary; beyond this only the counter
@@ -105,13 +106,15 @@ DATA_TABLES = (
     "source_annotation",
     "model_essay_mark",
     "ruankao_essay_structure",
+    "chat_context_pref",
 )
 # reference (in=source, out=notebook) is the notebook→source membership edge
 # (see Notebook.get_sources); artifact = note→notebook (and source_insight→
-# notebook via reference as well); source_group_member = source→group. refers_to
-# is only the chat-session citation edge — exported for completeness, not needed
-# for source ownership.
-EDGE_TABLES = ("reference", "artifact", "source_group_member", "refers_to")
+# notebook via reference as well); source_group_member = source→group.
+EDGE_TABLES = ("reference", "artifact", "source_group_member")
+# 已退役成员表 = 旧版本的包会带、但本版本既不导出也不读的表。refers_to 只是
+# 对话会话的归属边，对话会话本身不在包里，这些行导入后必然被跳过。
+RETIRED_MEMBER_TABLES = ("refers_to",)
 EMBEDDING_TABLE = "source_embedding"
 # Single-record tables living at fixed ids (open_notebook:<table>), not at
 # <table>:<key>; export reads them with LIMIT 1 and import MERGEs unconditionally.
@@ -124,9 +127,8 @@ SINGLETON_TABLES = CONFIG_TABLES + ("default_models",)
 # the latest run per env is exported; fencing tokens are whitelisted out on
 # both sides so imported needs_review envs stay directly actionable.
 PROJECT_ENV_TABLES = ("project_env", "project_env_verification")
-# Fork rule: every new project-data table (user-owned domain data) MUST be
-# added to this export/import scope — see the README fork log. All known
-# tables are covered; agent closed the last gap in format v4.
+# Fork rule: every new project-data table MUST join ALL_TABLES or the
+# not-exported list in tests/test_data_transfer_scope.py, which fails otherwise.
 ALL_TABLES = (
     DATA_TABLES
     + EDGE_TABLES
@@ -172,7 +174,14 @@ IMPORT_STAGES = {
 
 # Field whitelist for both directions; keys outside it are dropped on import.
 TABLE_FIELDS: Dict[str, Tuple[str, ...]] = {
-    "notebook": ("name", "description", "archived", "created", "updated"),
+    "notebook": (
+        "name",
+        "description",
+        "archived",
+        "last_viewed_at",
+        "created",
+        "updated",
+    ),
     "source": (
         "asset",
         "title",
@@ -228,6 +237,16 @@ TABLE_FIELDS: Dict[str, Tuple[str, ...]] = {
         "source",
         "sections",
         "confidence",
+        "created",
+        "updated",
+    ),
+    # folder is NONE for the ungrouped bucket and source_group:__all__ for the
+    # whole-notebook view; both may point at no existing row (reads never join).
+    "chat_context_pref": (
+        "notebook",
+        "source",
+        "folder",
+        "mode",
         "created",
         "updated",
     ),
@@ -367,7 +386,7 @@ TABLE_FIELDS: Dict[str, Tuple[str, ...]] = {
         "updated",
     ),
 }
-ASSET_FIELDS = ("file_path", "url")
+ASSET_FIELDS = ("file_path", "url", "filename")
 
 RECORD_FIELDS: Dict[str, Set[str]] = {
     "source_insight": {"source"},
@@ -380,6 +399,7 @@ RECORD_FIELDS: Dict[str, Set[str]] = {
     "model_essay_mark": {"source", "source_group"},
     "ruankao_essay_structure": {"source"},
     "project_env_verification": {"project_env"},
+    "chat_context_pref": {"notebook", "source", "folder"},
 }
 DATETIME_FIELDS = {"created", "updated", "last_viewed_at", "last_classified_at"}
 
@@ -508,6 +528,7 @@ async def set_transfer_state(
     result: Optional[Dict[str, Any]] = None,
     detail: Optional[Dict[str, Any]] = None,
     stages: Optional[Dict[str, Dict[str, Any]]] = None,
+    reset: bool = False,
 ) -> None:
     """Best-effort progress write; a failure here must not kill the job."""
     # SET assigns each field wholesale; repo_upsert's MERGE would deep-merge
@@ -529,12 +550,18 @@ async def set_transfer_state(
         "kind": kind,
         "progress": progress,
     }
-    if command_id:
-        assignments.append("command_id = $command_id")
-        params["command_id"] = command_id
-    if result is not None:
-        assignments.append("result = $result")
-        params["result"] = result
+    if reset:
+        # 新任务排队时必须清掉上一个任务的 command_id/result，否则任务进程
+        # 接手前状态接口会拿旧任务答 completed 并附上旧汇总。
+        assignments.append("command_id = NONE")
+        assignments.append("result = NONE")
+    else:
+        if command_id:
+            assignments.append("command_id = $command_id")
+            params["command_id"] = command_id
+        if result is not None:
+            assignments.append("result = $result")
+            params["result"] = result
     try:
         await repo_query(f"UPSERT $target SET {', '.join(assignments)}", params)
     except Exception as e:
@@ -682,8 +709,9 @@ def _notebook_scope_filters(
             "(source IN $sources) OR (target_type = 'source_group')",
             {"sources": source_rids},
         ),
+        # 对话上下文偏好按笔记本带走，不检查行里的来源、文件夹是否还在
+        "chat_context_pref": ("notebook IN $notebooks", {"notebooks": notebook_rids}),
         # membership edges: keep only the pairs owned by the selection
-        "refers_to": ("out IN $notebooks", {"notebooks": notebook_rids}),
         "artifact": ("out IN $notebooks", {"notebooks": notebook_rids}),
         "reference": ("out IN $notebooks", {"notebooks": notebook_rids}),
         "source_group_member": ("in IN $sources", {"sources": source_rids}),
@@ -1247,6 +1275,23 @@ def _prepare_import_row(
     return prepared
 
 
+def _restored_asset(
+    file_path: Optional[str] = None,
+    url: Optional[str] = None,
+    filename: Optional[str] = None,
+) -> Dict[str, Any]:
+    """asset of a restored source; only parts with a value are written
+    (text-paste sources carry nothing but filename)."""
+    asset: Dict[str, Any] = {}
+    if file_path:
+        asset["file_path"] = file_path
+    if url:
+        asset["url"] = url
+    if filename:
+        asset["filename"] = filename
+    return asset
+
+
 def _build_create_sql(
     table: str, batch: List[Tuple[RecordID, Dict[str, Any]]]
 ) -> Tuple[str, Dict[str, Any]]:
@@ -1302,7 +1347,7 @@ def _validate_package(zf: zipfile.ZipFile) -> PackageManifest:
             raise ValueError(f"Unexpected package member: {name!r}")
         if name.startswith("data/"):
             table = name[len("data/") : -len(".ndjson")]
-            if table not in ALL_TABLES:
+            if table not in ALL_TABLES and table not in RETIRED_MEMBER_TABLES:
                 raise ValueError(f"Unknown data table in package: {table!r}")
             data_tables.add(table)
     if "manifest.json" not in names:
@@ -1329,6 +1374,8 @@ def _validate_package(zf: zipfile.ZipFile) -> PackageManifest:
         raise ValueError(
             "essay mark/structure members require package format_version 5"
         )
+    if manifest.format_version < 6 and "chat_context_pref" in data_tables:
+        raise ValueError("chat_context_pref members require package format_version 6")
     if manifest.package_type == "models" and data_tables - set(MODEL_CONFIG_TABLES):
         unexpected = sorted(data_tables - set(MODEL_CONFIG_TABLES))
         raise ValueError(
@@ -1727,7 +1774,9 @@ async def import_data_command(input_data: ImportDataInput) -> ImportDataOutput:
                     )
 
             imported_source_ids: Set[str] = set()
-            pending_files: List[Tuple[str, str, Optional[str]]] = []  # (id, key, url)
+            # (id, package file key, url, filename) — file_path is rewritten
+            # after extraction, the rest come from the package's asset.
+            pending_files: List[Tuple[str, str, Optional[str], Optional[str]]] = []
             package_file_keys = {
                 key.split("/")[1] for key in manifest.files if key.startswith("files/")
             }
@@ -1766,16 +1815,19 @@ async def import_data_command(input_data: ImportDataInput) -> ImportDataOutput:
                             )
                         if table == "source":
                             url = None
+                            filename = None
                             asset = prepared.pop("asset", None)
                             if isinstance(asset, dict):
                                 url = asset.get("url")
-                                if url:
-                                    prepared["asset"] = {"url": url}
+                                filename = asset.get("filename")
+                                restored = _restored_asset(url=url, filename=filename)
+                                if restored:
+                                    prepared["asset"] = restored
                             # The source-env file_path is meaningless here; the
                             # files stage rewrites it after extraction.
                             key = str(rid.id)
                             if key in package_file_keys:
-                                pending_files.append((str(rid), key, url))
+                                pending_files.append((str(rid), key, url, filename))
                             imported_source_ids.add(str(rid))
                         batch.append((rid, prepared))
                         if len(batch) >= WRITE_BATCH:
@@ -1927,7 +1979,7 @@ async def import_data_command(input_data: ImportDataInput) -> ImportDataOutput:
             )
 
             await report("files", IMPORT_STAGES["files"][0])
-            for idx, (source_id, key, url) in enumerate(pending_files):
+            for idx, (source_id, key, url, filename) in enumerate(pending_files):
                 prefix = f"files/{key}/"
                 last_name = ""
                 for member_name in list(manifest.files):
@@ -1964,7 +2016,9 @@ async def import_data_command(input_data: ImportDataInput) -> ImportDataOutput:
                         "UPDATE $id SET asset = $asset",
                         {
                             "id": ensure_record_id(source_id),
-                            "asset": {"file_path": dst, "url": url},
+                            "asset": _restored_asset(
+                                file_path=dst, url=url, filename=filename
+                            ),
                         },
                     )
                 await report(

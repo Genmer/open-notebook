@@ -11,6 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { AlertCircle } from 'lucide-react'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
 import { useTranslation } from '@/lib/hooks/use-translation'
+import { notifyPageReady } from '@/lib/desktop-bridge'
 
 export function LoginForm() {
   const { t, language } = useTranslation()
@@ -67,6 +68,11 @@ export function LoginForm() {
       void checkAuth()
     }
   }, [hasHydrated, authRequired, checkAuthRequired, router, isAuthenticated])
+
+  // 登录页不在 dashboard 布局里，需要单独通知页面就绪
+  useEffect(() => {
+    if (hasHydrated && !isCheckingAuth) notifyPageReady()
+  }, [hasHydrated, isCheckingAuth])
 
   // Show loading while checking if auth is required
   if (!hasHydrated || isCheckingAuth) {

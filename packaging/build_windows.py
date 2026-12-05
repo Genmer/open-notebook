@@ -24,8 +24,13 @@ WEB = APP / "web"
 
 def run(cmd: list[str], cwd: Path | None = None) -> None:
     print(f"[build] {' '.join(cmd)}" + (f"  (cwd={cwd})" if cwd else ""))
-    # npm/PyInstaller 都是吃满单核的重活，降到低于普通优先级，桌面交互优先
-    flags = subprocess.BELOW_NORMAL_PRIORITY_CLASS if sys.platform == "win32" else 0
+    # npm/PyInstaller 都是吃满单核的重活，降到低于普通优先级，桌面交互优先。
+    # getattr：这个常量只有 Windows 的类型声明里有，mac/linux 上跑 mypy 会报错
+    flags = (
+        getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+        if sys.platform == "win32"
+        else 0
+    )
     subprocess.run(cmd, cwd=cwd, check=True, creationflags=flags)
 
 

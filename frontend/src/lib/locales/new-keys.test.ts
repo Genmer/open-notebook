@@ -1799,6 +1799,40 @@ const PRD_AUX_PROMPT_KEYS = [
   'projectEnvs.prdImport.parsePromptTooLong',
 ]
 
+// Pinned inventory of the 2026-12 data-transfer v6 changeset: summary labels
+// for the chat-context-pref and the two essay tables. Same guarding contract.
+const TRANSFER_V6_TABLE_KEYS = [
+  'dataManagement.tables.chat_context_pref',
+  'dataManagement.tables.model_essay_mark',
+  'dataManagement.tables.ruankao_essay_structure',
+]
+
+// Pinned inventory of the i18n keys added by the 2026-12 desktop updates
+// changeset (check/download/open-installer panel on the advanced page plus
+// the reason-mapped failure copies). Same guarding contract.
+const DESKTOP_UPDATE_KEYS = [
+  'advanced.checkForUpdates',
+  'advanced.checking',
+  'advanced.updateDownload',
+  'advanced.updateOpenInstaller',
+  'advanced.viewReleaseNotes',
+  'advanced.updateDownloading',
+  'advanced.updateDownloadProgress',
+  'advanced.updateVerifying',
+  'advanced.updateReadyTitle',
+  'advanced.updateReadyHint',
+  'advanced.updateFailed',
+  'advanced.updateErrors.network',
+  'advanced.updateErrors.rateLimited',
+  'advanced.updateErrors.noRelease',
+  'advanced.updateErrors.noAsset',
+  'advanced.updateErrors.unexpectedDownload',
+  'advanced.updateErrors.checksumMismatch',
+  'advanced.updateErrors.diskSpace',
+  'advanced.updateErrors.writeFailed',
+  'advanced.updateErrors.fileMissing',
+]
+
 describe.each([
   ['2026-10 project-env suggest panel', SUGGEST_KEYS],
   ['2026-10 project-env generic paragraph', GENERIC_PARAGRAPH_KEYS],
@@ -1828,6 +1862,8 @@ describe.each([
   ['2026-10-22 PRD import auxiliary prompt', PRD_AUX_PROMPT_KEYS],
   ['2026-10-22 creation resume banner', CREATION_RESUME_KEYS],
   ['2026-10-23 essay env badge', ESSAY_ENV_BADGE_KEYS],
+  ['2026-12 data transfer v6 table labels', TRANSFER_V6_TABLE_KEYS],
+  ['2026-12 desktop updates panel', DESKTOP_UPDATE_KEYS],
 ])('New i18n keys (%s)', (_label, KEYS) => {
   it('every new key exists as a non-empty string in en-US', () => {
     const enLeaves = getLeafStrings(enUS)

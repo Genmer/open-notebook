@@ -135,7 +135,8 @@ async def _last_package_size() -> Optional[int]:
         return None
     if not rows:
         return None
-    size = (rows[0] or {}).get("result", {}).get("package_size_bytes")
+    # result is NONE between the start of a new export and its completion
+    size = ((rows[0] or {}).get("result") or {}).get("package_size_bytes")
     return int(size) if size else None
 
 
